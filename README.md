@@ -65,5 +65,5 @@ const CONFIG = {
 git add -A && git commit -m "update" && git push
 ```
 
-> 서비스 워커 캐시 때문에 변경이 바로 안 보이면 `sw.js`의 `VERSION`(현재 `ynull-v4`)과
+> 서비스 워커 캐시 때문에 변경이 바로 안 보이면 `sw.js`의 `VERSION`(현재 `ynull-v5`)과
 > `index.html`의 `app.js?v=` / `styles.css?v=` 값을 함께 올려 주세요.
