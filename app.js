@@ -1359,7 +1359,7 @@ async function openHoldForm(prefill) {
         hidden.value = p ? p.id : '';
         if (p) {
           pickedWrap.style.display = 'flex';
-          pickedText.textContent = `${p.code || ''} · ${p.name}${[p.color, p.size].filter(nonEmpty).length ? ` (${[p.color, p.size].filter(nonEmpty).join(' ')} )` : ''}`;
+          pickedText.textContent = `${p.code || ''} · ${p.name}${[p.color, p.size].filter(nonEmpty).length ? ` (${[p.color, p.size].filter(nonEmpty).join(' ')})` : ''}`;
           form.querySelector('[data-product-search]').style.display = 'none';
           if (p.price !== null && p.price !== undefined && !priceInput.value) priceInput.value = p.price;
         } else {
