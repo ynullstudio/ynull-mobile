@@ -108,9 +108,8 @@ button { font-family: inherit; }
   height: 56px;
   border-radius: 17px;
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: center;
-  padding-top: 3px;
   background: linear-gradient(160deg, #1b2233, #0e1119);
   border: 1px solid rgba(255, 255, 255, 0.09);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 6px 18px rgba(0, 0, 0, 0.35);
@@ -130,7 +129,6 @@ button { font-family: inherit; }
   height: 34px;
   border-radius: 10px;
   font-size: 16px;
-  padding-top: 2px;
   flex: none;
 }
 @media (prefers-color-scheme: light) {
