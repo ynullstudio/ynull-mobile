@@ -122,13 +122,22 @@ button { font-family: inherit; }
 .brand-mark i {
   font-style: normal;
   display: block;
-  width: 0.26em;
-  height: 0.26em;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: var(--accent);
-  margin-left: 0.08em;
-  transform: translateY(0.17em);
+  font-size: 0;
+  line-height: 0;
+  overflow: hidden;
+  margin-left: 2px;
+  transform: translateY(3px);
   flex: none;
+}
+.brand-mark.small i {
+  width: 4px;
+  height: 4px;
+  margin-left: 1.5px;
+  transform: translateY(2px);
 }
 .brand-mark.small {
   width: 34px;
