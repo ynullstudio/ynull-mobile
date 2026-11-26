@@ -1,12 +1,12 @@
 /* Y.NULL 모바일 ERP — 서비스 워커
    앱 셸만 캐시합니다. Supabase API 응답은 절대 캐시하지 않습니다(항상 최신). */
 
-const VERSION = 'ynull-v2';
+const VERSION = 'ynull-v3';
 const SHELL = [
   './',
   './index.html',
   './styles.css',
-  './app.js',
+  './app.js?v=3',
   './manifest.json',
   './icons/icon-192.png',
   './icons/icon-512.png',
