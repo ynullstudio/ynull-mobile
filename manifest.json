@@ -1,8 +1,8 @@
 {
   "id": "./",
-  "name": "Y.NULL ERP",
-  "short_name": "Y.NULL",
-  "description": "와이널 재고·매출·전표 모바일 ERP",
+  "name": "Y.POS · 와이널",
+  "short_name": "Y.POS",
+  "description": "와이널 재고·미송·전표·보류 모바일 ERP",
   "lang": "ko",
   "dir": "ltr",
   "start_url": "./",
