@@ -1198,7 +1198,7 @@ details.more[open] > summary::after { content: "▴"; }
   .side-foot p { font-size: 11px; color: var(--muted); }
 
   .app-header { grid-column: 2; grid-row: 1; }
-  .app-header-inner { max-width: 1200px; height: 64px; padding: 0 32px; }
+  .app-header-inner { max-width: 1360px; height: 64px; padding: 0 32px; margin: 0 auto 0 0; }
   .app-header-title h1 { font-size: 19px; }
   .app-header-title p { font-size: 12px; }
   .brand-mark.small { display: none; }
@@ -1210,7 +1210,8 @@ details.more[open] > summary::after { content: "▴"; }
     grid-column: 2;
     grid-row: 2;
     width: 100%;
-    max-width: 1200px;
+    max-width: 1360px;
+    margin: 0 auto 0 0;
     padding: 26px 32px 60px;
     gap: 18px;
   }

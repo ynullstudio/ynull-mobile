@@ -328,9 +328,23 @@ const badge = (text, tone) => (nonEmpty(text) ? `<span class="badge badge-${tone
 function stockTone(stock) {
   const s = num(stock);
   if (s === null) return '';
-  if (s <= 0) return 'chip-danger';
+  if (s < 0) return 'chip-danger';
+  if (s === 0) return '';
   if (s <= 5) return 'chip-warn';
   return 'chip-ok';
+}
+
+function productSort(a, b) {
+  const ca = String(a.code || '');
+  const cb = String(b.code || '');
+  if (ca !== cb) {
+    const na = parseFloat(ca);
+    const nb = parseFloat(cb);
+    if (Number.isFinite(na) && Number.isFinite(nb) && na !== nb) return na - nb;
+    return ca.localeCompare(cb, 'ko', { numeric: true });
+  }
+  return String(a.color || '').localeCompare(String(b.color || ''), 'ko')
+    || String(a.size || '').localeCompare(String(b.size || ''), 'ko');
 }
 
 const chevron = '<span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></span>';
@@ -390,13 +404,14 @@ async function renderHome(force) {
   const view = document.getElementById('view');
   if (!state.data.slips) view.innerHTML = skeletonList(3);
 
-  const [ptRes, pRes, sRes, oRes, oiRes, hRes, cntRes] = await Promise.all([
+  const [ptRes, pRes, sRes, oRes, oiRes, hRes, mRes, cntRes] = await Promise.all([
     settle(data('partners', force)),
     settle(data('products', force)),
     settle(data('slips', force)),
     settle(data('orders', force)),
     settle(data('orderItems', force)),
     settle(data('holds', force)),
+    settle(data('stockMoves', force)),
     settle(Promise.all([
       countRows('products'), countRows('orders'), countRows('slips'), countRows('partners'),
     ])),
@@ -407,6 +422,7 @@ async function renderHome(force) {
   const slips = sRes.ok ? sRes.value : [];
   const orders = oRes.ok ? oRes.value : [];
   const items = oiRes.ok ? oiRes.value : [];
+  const moves = mRes.ok ? mRes.value : [];
   const holds = hRes.ok ? hRes.value : [];
   const counts = cntRes.ok ? { products: cntRes.value[0], orders: cntRes.value[1], slips: cntRes.value[2], partners: cntRes.value[3] } : {};
 
@@ -426,7 +442,7 @@ async function renderHome(force) {
   const tiles = [
     {
       tab: 'products', label: '상품', value: counts.products, unit: '종',
-      sub: `품절 ${n0(soldOut)}종`,
+      sub: `재고 0 · ${n0(soldOut)}종`,
       icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20.25 7.5l-.625 10.632a2.25 2.25 0 0 1-2.247 2.118H6.622a2.25 2.25 0 0 1-2.247-2.118L3.75 7.5M10 11.25h4M3.375 7.5h17.25c.621 0 1.125-.504 1.125-1.125v-1.5c0-.621-.504-1.125-1.125-1.125H3.375c-.621 0-1.125.504-1.125 1.125v1.5c0 .621.504 1.125 1.125 1.125z"/></svg>',
     },
     {
@@ -459,7 +475,7 @@ async function renderHome(force) {
       <div class="section-head" style="margin:0 0 6px"><h2>재고 현황</h2><span class="count">${n0(products.length)}종 기준</span></div>
       <div class="stat-row"><span class="k">총 재고 수량</span><span class="v">${n0(totalStock)}장</span></div>
       <div class="stat-row"><span class="k">재고 평가액 (판매가 기준)</span><span class="v">${wonShort(stockValue)}</span></div>
-      <div class="stat-row"><span class="k">품절 / 재고 부족(5장 이하)</span><span class="v"><span style="color:var(--danger)">${n0(soldOut)}</span> / <span style="color:var(--warn)">${n0(lowStock)}</span> 종</span></div>
+      <div class="stat-row"><span class="k">재고 0 / 5장 이하</span><span class="v"><span style="color:var(--danger)">${n0(soldOut)}</span> / <span style="color:var(--warn)">${n0(lowStock)}</span> 종</span></div>
     </div>`;
 
   const pendingQty = pending.reduce((a, h) => a + (num(h.qty) || 0), 0);
@@ -487,6 +503,10 @@ async function renderHome(force) {
       <div class="dash-block">
         ${holdAlert}
         ${stockCard}
+        <div class="section-head"><h2>최근 입출고</h2><span class="count">${n0(moves.length)}건</span></div>
+        <div class="list is-single">${moves.length
+          ? moves.slice(0, 5).map(moveCard).join('')
+          : emptyHTML('아직 입출고 기록이 없습니다')}</div>
       </div>
       <div class="dash-block">
         <div class="section-head"><h2>최근 전표</h2><span class="count">${recentSlips.length ? timeAgo(recentSlips[0].date, recentSlips[0].time) : ''}</span></div>
@@ -579,7 +599,7 @@ async function renderProducts(force) {
     settle(data('products', force)),
     settle(data('stockMoves', force)),
   ]);
-  const products = pRes.ok ? pRes.value : [];
+  const products = (pRes.ok ? pRes.value : []).slice().sort(productSort);
   const moves = mRes.ok ? mRes.value : [];
 
   if (state.productsSegment === 'moves') {
@@ -651,7 +671,7 @@ function orderCard(order, partners, items) {
       <span class="item-sub">
         <span>${esc(fmtDateLabel(order.date, order.time))}</span>
         <span class="dot">·</span><span>품목 ${n0(t.count)}건</span>
-        <span class="dot">·</span><span>미송 ${n0(t.open)}/${n0(t.qty)}장</span>
+        <span class="dot">·</span><span>${t.open > 0 ? `미송 ${n0(t.open)}/${n0(t.qty)}장` : `${n0(t.qty)}장 전량 출고`}</span>
         ${nonEmpty(order.memo) ? `<span class="dot">·</span><span>${esc(String(order.memo).slice(0, 22))}</span>` : ''}
       </span>
     </span>
@@ -1229,7 +1249,7 @@ async function renderHolds(force) {
   if (!hRes.ok) {
     state.holdsMissing = isMissingTable(hRes.error);
     const body = state.holdsMissing
-      ? `<div class="list">${holdsBanner()}</div>`
+      ? holdsBanner()
       : errorHTML(hRes.error, 'defect_holds 테이블을 읽지 못했습니다');
     view.innerHTML = body;
     return;
