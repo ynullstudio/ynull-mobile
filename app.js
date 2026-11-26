@@ -762,12 +762,13 @@ async function fetchRelated(table, row) {
   const parentId = s.id ? row[s.id] : null;
   if (parentId === null || parentId === undefined) return { title: conf.title, rows: [], schema: null };
 
-  const rows = DEMO ? (DEMO_DATA[conf.table] || []) : await load(conf.table);
-  const childSchema = schemaOf(conf.table);
+  // 연결 품목은 개수 상한 없이 전부 표시해야 하므로, 목록 캐시(기본 상한) 대신 넉넉한 상한으로 직접 조회한다.
+  const rows = DEMO ? (DEMO_DATA[conf.table] || []) : await fetchRows(conf.table, { limit: CONFIG.rowLimit * 5 });
+  const childSchema = rows.length ? buildSchema(rows) : schemaOf(conf.table);
   const fk = detectKey(childSchema.keys || Object.keys(rows[0] || {}), conf.fkCandidates, rows);
   if (!fk) return { title: conf.title, rows: [], schema: childSchema };
   const matched = rows.filter((r) => String(r[fk]) === String(parentId));
-  return { title: conf.title, rows: matched.slice(0, 20), schema: childSchema };
+  return { title: conf.title, rows: matched, schema: childSchema };
 }
 
 function relatedRowsHTML(rel) {
