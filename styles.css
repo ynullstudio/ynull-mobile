@@ -879,6 +879,8 @@ button { font-family: inherit; }
 }
 .line-sub .opt { color: var(--text-2); font-weight: 600; }
 .line-sub .dot { opacity: 0.4; }
+.line-sum { width: 100%; }
+.line-sum .line-amount { margin-left: auto; }
 .line-amount { margin-left: auto; font-size: 13.5px; font-weight: 720; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .line-amount.neg { color: var(--danger); }
 .line-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 2px; }
@@ -973,6 +975,8 @@ button { font-family: inherit; }
 .picker-list {
   max-height: 220px;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--surface-2);
@@ -1140,6 +1144,10 @@ details.more[open] > summary::after { content: "▴"; }
   .tab span { font-size: 9.5px; }
   .tab svg { width: 21px; height: 21px; }
   .form-grid { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 899px) {
+  .picker-list { max-height: 186px; }
 }
 
 /* =========================================================================

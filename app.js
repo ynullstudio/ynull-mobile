@@ -1080,10 +1080,10 @@ function orderItemLine(it, order) {
     <div class="line-sub">
       ${opts ? `<span class="opt">${esc(opts)}</span><span class="dot">·</span>` : ''}
       <span>${won(price)}</span>
-      <span class="dot">·</span>
-      <span>출고 ${n0(shipped)}장</span>
-      <span class="dot">·</span>
-      <span data-open-label>${open > 0 ? `미송 ${n0(open)}장` : '출고완료'}</span>
+      ${shipped > 0 ? `<span class="dot">·</span><span>출고 ${n0(shipped)}장</span>` : ''}
+    </div>
+    <div class="line-sub line-sum">
+      <span class="opt" data-open-label>${open > 0 ? `미송 ${n0(open)}장` : '출고완료'}</span>
       <span class="line-amount" data-line-amount>${won(amount)}</span>
     </div>
     <div class="line-actions">
