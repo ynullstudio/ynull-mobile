@@ -1474,6 +1474,7 @@ async function confirmHold(id, card) {
   const partners = byId((state.data.partners && state.data.partners.rows) || []);
   const p = products.get(hold.product_id) || {};
   let qty = cardQty(card) || num(hold.qty) || 0;
+  if (!qty) { toast('수량을 확인해 주세요', true); return; }
   const price = num(hold.unit_price) || 0;
   const partner = partnerLabel(partners, hold.partner_id);
   const label = `${p.code ? p.code + ' ' : ''}${p.name || '상품'}${p.color || p.size ? ` (${[p.color, p.size].filter(nonEmpty).join(' ')})` : ''}`;
@@ -2004,8 +2005,14 @@ async function saveProductEdits(id) {
   const stockInput = body.querySelector('[data-edit-stock]');
   const priceInput = body.querySelector('[data-edit-price]');
   if (!stockInput || !priceInput) return;
-  const stock = Math.round(num(stockInput.value));
-  const price = Math.round(num(priceInput.value));
+  const rawStock = String(stockInput.value).trim();
+  const rawPrice = String(priceInput.value).trim();
+  if (rawStock === '' || rawPrice === '') {
+    toast('재고와 단가를 입력해 주세요', true);
+    return;
+  }
+  const stock = Math.round(Number(rawStock));
+  const price = Math.round(Number(rawPrice));
   if (!Number.isFinite(stock) || !Number.isFinite(price) || stock < 0 || price < 0) {
     toast('재고와 단가를 0 이상의 숫자로 입력해 주세요', true);
     return;
@@ -2093,6 +2100,8 @@ async function refresh() {
    이벤트 위임
    ========================================================================= */
 function handleViewClick(e) {
+  if (handleSharedAction(e)) return;
+
   const segBtn = e.target.closest('[data-seg-value]');
   if (segBtn) {
     const wrap = segBtn.closest('[data-seg]');
@@ -2105,6 +2114,15 @@ function handleViewClick(e) {
   if (e.target.closest('[data-retry]')) { refresh(); return; }
   if (e.target.closest('[data-copy-sql]')) { copySql(); return; }
   if (e.target.closest('[data-hold-new]')) { openHoldNew(); return; }
+  if (e.target.closest('[data-new-slip]')) { openNewSlip(); return; }
+  if (e.target.closest('[data-new-order]')) { openNewOrder(); return; }
+
+  const filterBtn = e.target.closest('[data-filter]');
+  if (filterBtn) {
+    state.filter[filterBtn.dataset.filter] = filterBtn.dataset.value;
+    RENDERERS[state.tab](false);
+    return;
+  }
 
   const goto = e.target.closest('[data-goto]');
   if (goto) { switchTab(goto.dataset.goto); return; }
@@ -2122,9 +2140,10 @@ function handleViewClick(e) {
   if (partner) { openPartner(partner.dataset.openPartner); return; }
 }
 
-function handleSheetClick(e) {
-  if (e.target.closest('[data-close="sheet"]')) { closeSheet(); return; }
-  if (e.target.closest('[data-back]')) { popSheet(); return; }
+/* 시트·목록 양쪽에서 쓰는 수량/보류 버튼 */
+function handleSharedAction(e) {
+  if (e.target.closest('[data-close="sheet"]')) { closeSheet(); return true; }
+  if (e.target.closest('[data-back]')) { popSheet(); return true; }
 
   const step = e.target.closest('[data-step]');
   if (step) {
@@ -2137,25 +2156,25 @@ function handleSheetClick(e) {
       input.value = String(next);
       input.dispatchEvent(new Event('input', { bubbles: true }));
     }
-    return;
+    return true;
   }
 
   const saveOrder = e.target.closest('[data-save-order-qty]');
   if (saveOrder) {
     const card = saveOrder.closest('[data-order-line]');
     if (card) saveOrderQty(saveOrder.dataset.saveOrderQty, card);
-    return;
+    return true;
   }
 
   const holdFrom = e.target.closest('[data-hold-from-order]');
-  if (holdFrom) { holdFromOrder(holdFrom.dataset.holdFromOrder); return; }
+  if (holdFrom) { holdFromOrder(holdFrom.dataset.holdFromOrder); return true; }
 
   const saveHold = e.target.closest('[data-save-hold-qty]');
   if (saveHold) {
     const card = saveHold.closest('[data-hold-card]');
-    if (!card) return;
+    if (!card) return true;
     const qty = cardQty(card);
-    if (qty <= 0) { toast('수량을 1장 이상 입력해 주세요', true); return; }
+    if (qty <= 0) { toast('수량을 1장 이상 입력해 주세요', true); return true; }
     saveHold.disabled = true;
     (async () => {
       try {
@@ -2169,22 +2188,28 @@ function handleSheetClick(e) {
         toast(err.message || '저장에 실패했습니다', true);
       }
     })();
-    return;
+    return true;
   }
 
   const confirmBtn = e.target.closest('[data-confirm-hold]');
   if (confirmBtn) {
     const card = confirmBtn.closest('[data-hold-card]');
     confirmHold(confirmBtn.dataset.confirmHold, card);
-    return;
+    return true;
   }
 
   const releaseBtn = e.target.closest('[data-release-hold]');
   if (releaseBtn) {
     const card = releaseBtn.closest('[data-hold-card]');
     releaseHold(releaseBtn.dataset.releaseHold, card);
-    return;
+    return true;
   }
+
+  return false;
+}
+
+function handleSheetClick(e) {
+  if (handleSharedAction(e)) return;
 
   if (e.target.closest('[data-copy-sql]')) { copySql(); return; }
   if (e.target.closest('[data-hold-new]')) { openHoldNew(); return; }
@@ -2338,6 +2363,7 @@ function bindAppChrome() {
   });
 
   document.getElementById('view').addEventListener('click', handleViewClick);
+  document.getElementById('view').addEventListener('input', handleSheetInput);
   document.getElementById('sheet').addEventListener('click', (e) => {
     if (e.target.closest('[data-close="sheet"]') || e.target.classList.contains('sheet-backdrop')) {
       closeSheet();
