@@ -121,8 +121,14 @@ button { font-family: inherit; }
 }
 .brand-mark i {
   font-style: normal;
-  color: var(--accent);
-  margin-left: 1px;
+  display: block;
+  width: 0.26em;
+  height: 0.26em;
+  border-radius: 50%;
+  background: var(--accent);
+  margin-left: 0.08em;
+  transform: translateY(0.17em);
+  flex: none;
 }
 .brand-mark.small {
   width: 34px;
