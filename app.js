@@ -178,6 +178,127 @@ const byId = (rows) => {
   (rows || []).forEach((r) => m.set(r.id, r));
   return m;
 };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/* =========================================================================
+   데스크탑(재고매출관리.py)과 같은 규칙
+   ========================================================================= */
+/* 부가세 10%, 원 단위 반올림(반품이면 음수) — 데스크탑 calc_vat 와 같은 계산 */
+function calcVat(amount) {
+  const a = Math.round(Number(amount) || 0);
+  const sign = a < 0 ? -1 : 1;
+  return sign * Math.floor((Math.abs(a) * 10 + 50) / 100);
+}
+
+/* 거래처 부가세 적용 여부 (partners.vat, 비어 있으면 적용) */
+function partnerVatOn(partner) {
+  if (!partner || partner.vat === null || partner.vat === undefined || partner.vat === '') return true;
+  if (typeof partner.vat === 'boolean') return partner.vat;
+  return Number(partner.vat) !== 0;
+}
+
+/* 주문 줄의 남은 미송: 마감했거나 다 출고했으면 0 (데스크탑 order_lines 의 remain) */
+function remainOf(it) {
+  if (Number(it.closed) === 1 || it.closed === true) return 0;
+  return Math.max(0, (num(it.qty) || 0) - (num(it.shipped) || 0));
+}
+
+/* 전표 '입력:' 이름 = 로그인한 사용자 */
+function currentUserName() {
+  const u = state.session && state.session.user;
+  if (!u) return '모바일';
+  const m = u.user_metadata || {};
+  const name = m.name || m.full_name || m.display_name;
+  if (nonEmpty(name)) return String(name).trim();
+  return String(u.email || '모바일').split('@')[0];
+}
+
+/* 숫자 칸을 delta 만큼 올리기/내리기. 읽은 값이 그대로일 때만 쓰므로(compare-and-swap)
+   데스크탑이나 다른 폰이 같은 상품을 동시에 고쳐도 숫자가 덮어써지지 않는다. */
+async function bumpColumn(table, col, id, delta) {
+  for (let i = 0; i < 6; i += 1) {
+    const { data: rows, error } = await sb.from(table).select(`id,${col}`).eq('id', id).limit(1);
+    if (error) throw error;
+    if (!rows || !rows.length) throw new Error(`${table} #${id}를 찾지 못했습니다`);
+    const cur = rows[0][col];
+    const next = (num(cur) || 0) + delta;
+    let q = sb.from(table).update({ [col]: next }).eq('id', id);
+    q = cur === null || cur === undefined ? q.is(col, null) : q.eq(col, cur);
+    const { data: upd, error: updErr } = await q.select('id');
+    if (updErr) throw updErr;
+    if (upd && upd.length) return next;
+    await sleep(120 * (i + 1));
+  }
+  throw new Error('다른 기기에서 같은 항목을 고치는 중입니다. 잠시 후 다시 시도해 주세요.');
+}
+
+/* 판매 전표 저장 — 데스크탑 DB.save_slip 과 같은 동작:
+   전표·품목을 넣고, 상품 재고를 (판매 −수량, 반품은 수량이 음수라 +) 맞추고,
+   주문에서 출고한 줄(order_item_id)은 그 주문의 출고 수량(shipped)을 올린다.
+   중간에 실패하면 이미 바꾼 재고·출고 수량과 전표를 되돌린다.
+   items: { product_id, code, name, color, size, qty(부호 포함), price, order_item_id } */
+async function saveSaleSlip({ date, partnerId, memo, items, vat }) {
+  const rows = items.map((it) => ({
+    product_id: it.product_id || null,
+    code: it.code === null || it.code === undefined ? '' : String(it.code),
+    name: it.name || '',
+    color: it.color || '',
+    size: it.size || '',
+    qty: Math.round(Number(it.qty) || 0),
+    price: Math.round(Number(it.price) || 0),
+    order_item_id: it.order_item_id || null,
+  }));
+  rows.forEach((r) => { r.amount = r.qty * r.price; });
+  const total = rows.reduce((a, r) => a + r.amount, 0);
+
+  const stock = new Map();
+  const shipped = new Map();
+  rows.forEach((r) => {
+    if (r.product_id) stock.set(r.product_id, (stock.get(r.product_id) || 0) - r.qty);
+    if (r.order_item_id) shipped.set(r.order_item_id, (shipped.get(r.order_item_id) || 0) + r.qty);
+  });
+
+  const { data: slip, error: slipErr } = await sb.from('slips').insert({
+    date,
+    time: timeNow(),
+    partner_id: Number(partnerId),
+    kind: '판매',
+    memo: memo || '',
+    total,
+    payment: 0,
+    discount: 0,
+    vat,
+    created_by: currentUserName(),
+    src: '',
+  }).select('id').single();
+  if (slipErr) throw slipErr;
+
+  const applied = [];
+  try {
+    const { error: itemErr } = await sb.from('slip_items').insert(rows.map((r) => ({ slip_id: slip.id, ...r })));
+    if (itemErr) throw itemErr;
+    for (const [pid, d] of stock) {
+      if (!d) continue;
+      await bumpColumn('products', 'stock', pid, d);
+      applied.push(['products', 'stock', pid, d]);
+    }
+    for (const [oid, d] of shipped) {
+      if (!d) continue;
+      await bumpColumn('order_items', 'shipped', oid, d);
+      applied.push(['order_items', 'shipped', oid, d]);
+    }
+  } catch (err) {
+    const undoErrors = [];
+    for (const [t, c, id, d] of applied.reverse()) {
+      try { await bumpColumn(t, c, id, -d); } catch (e) { undoErrors.push(`${t} #${id}`); }
+    }
+    await sb.from('slip_items').delete().eq('slip_id', slip.id);
+    await sb.from('slips').delete().eq('id', slip.id);
+    const extra = undoErrors.length ? ` (되돌리지 못한 항목: ${undoErrors.join(', ')} — 데스크탑에서 확인해 주세요)` : '';
+    throw new Error(`${err.message || '저장 실패'}${extra}`);
+  }
+  return { id: slip.id, total, vat };
+}
 
 /* =========================================================================
    Supabase 조회
@@ -379,7 +500,7 @@ function orderTotals(items) {
   items.forEach((it) => {
     const q = num(it.qty) || 0;
     const sh = num(it.shipped) || 0;
-    const open = Math.max(0, q - sh);
+    const open = remainOf(it);
     t.count += 1;
     t.qty += q;
     t.shipped += sh;
@@ -704,7 +825,8 @@ async function renderOrders(force) {
 
   view.innerHTML = `
     ${oRes.ok ? '' : errorHTML(oRes.error, 'orders 테이블을 읽지 못했습니다')}
-    ${actionRow('<button type="button" class="btn-primary btn-inline" data-new-order>+ 새 주문(미송)</button>')}
+    ${actionRow(`<button type="button" class="btn-primary btn-inline" data-new-order>+ 새 주문(미송)</button>
+      <button type="button" class="btn-ghost btn-inline" data-ship-partner="${state.filter.ordersPartner === 'all' ? '' : esc(state.filter.ordersPartner)}">미송 출고</button>`)}
     <div class="card" style="display:flex;justify-content:space-between;align-items:baseline;gap:10px">
       <span class="muted" style="font-size:12.5px">미송 ${n0(openTotal)}건 / 전체 ${n0(orders.length)}건</span>
       <span class="muted" style="font-size:12px">수량은 상세에서 수정</span>
@@ -1070,7 +1192,7 @@ function orderItemLine(it, order) {
   const q = num(it.qty) || 0;
   const shipped = num(it.shipped) || 0;
   const price = num(it.price) || 0;
-  const open = Math.max(0, q - shipped);
+  const open = remainOf(it);
   const amount = q * price;
   return `<div class="line" data-order-line="${it.id}" data-price="${price}" data-order-id="${it.order_id}">
     <div class="line-main">
@@ -1083,7 +1205,7 @@ function orderItemLine(it, order) {
       ${shipped > 0 ? `<span class="dot">·</span><span>출고 ${n0(shipped)}장</span>` : ''}
     </div>
     <div class="line-sub line-sum">
-      <span class="opt" data-open-label>${open > 0 ? `미송 ${n0(open)}장` : '출고완료'}</span>
+      <span class="opt" data-open-label>${open > 0 ? `미송 ${n0(open)}장` : (Number(it.closed) === 1 && shipped < q ? '마감' : '출고완료')}</span>
       <span class="line-amount" data-line-amount>${won(amount)}</span>
     </div>
     <div class="line-actions">
@@ -1125,6 +1247,7 @@ async function openOrder(id) {
         <div><span class="k">주문 금액</span><span class="v" data-sum-amount>${won(t.amount)}</span></div>
         <div><span class="k">미송 금액</span><span class="v" style="color:var(--warn)" data-sum-openamount>${won(t.openAmount)}</span></div>
       </div>
+      ${t.open > 0 ? `<div class="action-row" style="margin:4px 0 8px"><button type="button" class="btn-primary btn-inline" data-ship-order="${order.id}" data-partner="${order.partner_id}">출고 → 판매 전표 (미송 ${n0(t.open)}장)</button></div>` : ''}
       <div class="sheet-section-title"><span>품목 · 수량 수정</span><span class="count">${n0(items.length)}건</span></div>
       <div class="line-list">${items.length ? items.map((it) => orderItemLine(it, order)).join('') : emptyHTML('품목이 없습니다')}</div>
       <p class="note" style="text-align:left;padding:10px 2px 0">수량을 고친 뒤 <b>수량 저장</b>을 누르면 주문 품목(order_items.qty)에 바로 반영됩니다. <b>+ 보류</b>는 이 품목을 보류함으로 보냅니다.</p>
@@ -1499,7 +1622,7 @@ async function confirmHold(id, card) {
   const partner = partnerLabel(partners, hold.partner_id);
   const label = `${p.code ? p.code + ' ' : ''}${p.name || '상품'}${p.color || p.size ? ` (${[p.color, p.size].filter(nonEmpty).join(' ')})` : ''}`;
   const total = -(qty * price);
-  const vat = Math.round(total * 0.1);
+  const vat = partnerVatOn(partners.get(hold.partner_id)) ? calcVat(total) : 0;
 
   const ok = window.confirm(
     `${partner}\n${label}\n${qty}장 불량 확정 → ${won(total)} 전표를 만들까요?\n\n`
@@ -1524,14 +1647,16 @@ async function confirmHold(id, card) {
       payment: 0,
       discount: 0,
       vat,
-      created_by: '대표자',
+      created_by: currentUserName(),
       src: '',
     }).select('id,date,time,partner_id,kind,memo,total,vat').single();
     if (slipErr) throw slipErr;
 
+    // 데스크탑 v1.34 와 같게: 불량 확정은 재고·출고 수량을 건드리지 않으므로 전표 줄에 상품·주문 연결을 남기지 않는다
+    // (연결을 남기면 나중에 데스크탑에서 그 전표를 지우거나 고칠 때 재고·미송이 거꾸로 움직인다)
     const { data: line, error: lineErr } = await sb.from('slip_items').insert({
       slip_id: slip.id,
-      product_id: hold.product_id,
+      product_id: null,
       code: p.code === undefined ? '' : String(p.code || ''),
       name: p.name || '상품',
       color: p.color || '',
@@ -1539,7 +1664,7 @@ async function confirmHold(id, card) {
       qty: -qty,
       price,
       amount: total,
-      order_item_id: hold.order_item_id || null,
+      order_item_id: null,
     }).select('id').single();
 
     if (lineErr) {
@@ -1621,7 +1746,7 @@ async function saveOrderQty(itemId, card) {
 
     const price = num(rows[0].price) || 0;
     const shipped = num(rows[0].shipped) || 0;
-    const open = Math.max(0, qty - shipped);
+    const open = remainOf({ qty, shipped, closed: row ? row.closed : 0 });
     const amountEl = card.querySelector('[data-line-amount]');
     if (amountEl) amountEl.textContent = won(qty * price);
     const openEl = card.querySelector('[data-open-label]');
@@ -1681,8 +1806,9 @@ function bindLineEditor(form, lines, opts) {
   function totals() {
     const qty = lines.reduce((a, l) => a + (Number(l.qty) || 0), 0);
     const supply = Math.round(lines.reduce((a, l) => a + (Number(l.qty) || 0) * (Number(l.price) || 0), 0) * sign());
-    const vat = Math.round(supply * 0.1);
-    return { qty, supply, vat, total: supply + vat };
+    const vatOn = o.vatOn ? o.vatOn() : true;
+    const vat = vatOn ? calcVat(supply) : 0;
+    return { qty, supply, vat, vatOn, total: supply + vat };
   }
 
   function paintTotals() {
@@ -1691,6 +1817,7 @@ function bindLineEditor(form, lines, opts) {
     set('[data-total-qty]', `${n0(t.qty)}장`);
     set('[data-total-supply]', won(t.supply));
     set('[data-total-vat]', won(t.vat));
+    set('[data-total-vat-label]', t.vatOn ? '부가세 (10%)' : '부가세 (미적용 거래처)');
     set('[data-total-sum]', won(t.total));
   }
 
@@ -1702,9 +1829,10 @@ function bindLineEditor(form, lines, opts) {
         ${nonEmpty(l.code) ? `<span class="line-code">${esc(l.code)}</span>` : ''}
         <span class="line-name">${esc(l.name || '')}</span>
       </div>
+      ${l.order_item_id ? `<div class="line-sub"><span class="opt" style="color:var(--warn)">주문 #${esc(l.order_id || '')} 출고 · 미송 ${n0(l.remain)}장</span></div>` : ''}
       <div class="line-sub">
         ${opt ? `<span class="opt">${esc(opt)}</span><span class="dot">·</span>` : ''}
-        <span>${n0(l.qty)}장 × ${won(l.price)}</span>
+        <span>${l.order_item_id ? '' : `${n0(l.qty)}장 × `}${won(l.price)}</span>
         <span class="line-amount" data-src-amount>${won(amount)}</span>
       </div>
       <div class="line-actions">
@@ -1743,7 +1871,7 @@ function bindLineEditor(form, lines, opts) {
   function addProduct(id) {
     const p = products.find((x) => String(x.id) === String(id));
     if (!p) return;
-    const found = lines.find((l) => String(l.product_id) === String(p.id));
+    const found = lines.find((l) => !l.order_item_id && String(l.product_id) === String(p.id));
     if (found) found.qty = (Number(found.qty) || 0) + 1;
     else lines.push({
       product_id: p.id,
@@ -1813,18 +1941,66 @@ function partnerOptions(partners) {
   return partners.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
 }
 
-async function openNewSlip() {
-  await Promise.all([settle(data('partners')), settle(data('products'))]);
+/* 주문 줄 → 출고 전표 줄 (데스크탑 load_order_lines 와 같게 수량 = 남은 미송) */
+function shipLineFromOrderItem(it, order) {
+  const remain = remainOf(it);
+  return {
+    product_id: it.product_id || null,
+    code: it.code || '',
+    name: it.name || '',
+    color: it.color || '',
+    size: it.size || '',
+    qty: remain,
+    price: num(it.price) || 0,
+    order_item_id: it.id,
+    order_id: order ? order.id : it.order_id,
+    remain,
+  };
+}
+
+/* 거래처의 남은 미송 줄 (주문일·주문번호 순) */
+function openOrderLinesOf(partnerId, orderId) {
+  const orders = (state.data.orders && state.data.orders.rows) || [];
+  const items = (state.data.orderItems && state.data.orderItems.rows) || [];
+  const ordersById = byId(orders);
+  return items
+    .filter((it) => remainOf(it) > 0)
+    .map((it) => ({ it, order: ordersById.get(it.order_id) }))
+    .filter(({ order }) => order && String(order.partner_id) === String(partnerId)
+      && (orderId === undefined || orderId === null || String(order.id) === String(orderId)))
+    .sort((a, b) => String(a.order.date || '').localeCompare(String(b.order.date || ''))
+      || (a.order.id - b.order.id) || (a.it.id - b.it.id));
+}
+
+/* 새 전표 / 주문 출고.
+   opts.partnerId + opts.orderId → 그 주문의 미송 줄을 불러와 시작
+   opts.partnerId + opts.ship    → 그 거래처의 미송 전체를 불러와 시작 */
+async function openNewSlip(opts) {
+  const o = opts || {};
+  const shipMode = Boolean(o.orderId || o.ship);
+  await Promise.all([
+    settle(data('partners')), settle(data('products')),
+    settle(data('orders', shipMode)), settle(data('orderItems', shipMode)),
+  ]);
   const partners = (state.data.partners && state.data.partners.rows) || [];
+  const partnerMap = byId(partners);
   const lines = [];
   let kind = '판매';
+  let partnerId = o.partnerId ? String(o.partnerId) : '';
   const formId = `new-slip-${Date.now()}`;
 
+  if (partnerId && shipMode) {
+    openOrderLinesOf(partnerId, o.orderId).forEach(({ it, order }) => lines.push(shipLineFromOrderItem(it, order)));
+  }
+
+  const title = o.orderId ? `주문 #${o.orderId} 출고` : (shipMode ? '미송 출고' : '새 전표');
+  const sub = shipMode ? '보내는 수량으로 고친 뒤 등록하면 재고가 빠지고 미송이 줄어듭니다' : '판매·반품 전표 · 재고와 미송에 바로 반영됩니다';
+
   pushSheet({
-    html: () => `${sheetHead('새 전표', '판매·반품 전표를 바로 등록합니다')}
+    html: () => `${sheetHead(title, sub)}
       <form class="form-card" id="${formId}" novalidate>
         <div class="form-grid">
-          <label class="field"><span>거래처</span><select name="partner_id" required>
+          <label class="field"><span>거래처</span><select name="partner_id" required data-partner-select>
             <option value="">거래처 선택</option>${partnerOptions(partners)}
           </select></label>
           <label class="field"><span>구분</span><select name="kind" data-kind-select>
@@ -1836,6 +2012,10 @@ async function openNewSlip() {
           <label class="field"><span>날짜</span><input type="date" name="date" value="${todayISO()}" /></label>
           <label class="field"><span>메모</span><input name="memo" placeholder="예: 수선분" autocomplete="off" /></label>
         </div>
+        <div class="field" data-ship-box hidden>
+          <span>주문·미송</span>
+          <button type="button" class="btn-ghost" data-load-open-orders style="width:100%"></button>
+        </div>
         <div class="field">
           <span>품목 추가 (검색 후 누르면 담깁니다)</span>
           <input type="search" data-line-query placeholder="품번 · 품명 · 색상 검색" autocomplete="off" />
@@ -1845,83 +2025,116 @@ async function openNewSlip() {
         <div class="totals-card">
           <div class="stat-row"><span class="k">수량</span><span class="v" data-total-qty>0장</span></div>
           <div class="stat-row"><span class="k">공급가액</span><span class="v" data-total-supply>0원</span></div>
-          <div class="stat-row"><span class="k">부가세 (10%)</span><span class="v" data-total-vat>0원</span></div>
+          <div class="stat-row"><span class="k" data-total-vat-label>부가세 (10%)</span><span class="v" data-total-vat>0원</span></div>
           <div class="stat-row total"><span class="k">합계금액</span><span class="v" data-total-sum>0원</span></div>
         </div>
+        <p class="note" style="text-align:left;padding:2px">등록하면 상품 재고가 판매 수량만큼 줄고(반품은 늘고), 주문에서 불러온 줄은 그 주문의 출고 수량이 올라 미송이 줄어듭니다.</p>
         <p class="form-error" data-form-error hidden></p>
-        <button class="btn-primary" type="submit">전표 등록</button>
+        <button class="btn-primary" type="submit">${shipMode ? '출고 등록' : '전표 등록'}</button>
       </form>`,
     after: (body) => {
       const form = body.querySelector(`#${formId}`);
-      const ed = bindLineEditor(form, lines, { sign: () => (kind === '반품' ? -1 : 1) });
-      form.querySelector('[data-kind-select]').addEventListener('change', (e) => {
+      const partnerSel = form.querySelector('[data-partner-select]');
+      const kindSel = form.querySelector('[data-kind-select]');
+      const shipBox = form.querySelector('[data-ship-box]');
+      const loadBtn = form.querySelector('[data-load-open-orders]');
+      if (partnerId) partnerSel.value = partnerId;
+
+      const ed = bindLineEditor(form, lines, {
+        sign: () => (kind === '반품' ? -1 : 1),
+        vatOn: () => partnerVatOn(partnerMap.get(Number(partnerId)) || partnerMap.get(partnerId)),
+      });
+
+      function paintShipBox() {
+        if (!partnerId || kind !== '판매') { shipBox.hidden = true; return; }
+        const loaded = new Set(lines.filter((l) => l.order_item_id).map((l) => String(l.order_item_id)));
+        const rest = openOrderLinesOf(partnerId).filter(({ it }) => !loaded.has(String(it.id)));
+        if (!rest.length) {
+          shipBox.hidden = !loaded.size;
+          loadBtn.disabled = true;
+          loadBtn.textContent = '남은 미송을 모두 담았습니다';
+          return;
+        }
+        shipBox.hidden = false;
+        loadBtn.disabled = false;
+        const n = rest.reduce((a, { it }) => a + remainOf(it), 0);
+        loadBtn.textContent = `이 거래처 미송 ${n0(rest.length)}줄 (${n0(n)}장) 불러오기`;
+      }
+
+      loadBtn.addEventListener('click', () => {
+        const loaded = new Set(lines.filter((l) => l.order_item_id).map((l) => String(l.order_item_id)));
+        openOrderLinesOf(partnerId).forEach(({ it, order }) => {
+          if (!loaded.has(String(it.id))) lines.push(shipLineFromOrderItem(it, order));
+        });
+        ed.paintLines();
+        paintShipBox();
+      });
+
+      partnerSel.addEventListener('change', (e) => {
+        partnerId = e.target.value;
+        // 다른 거래처의 주문 줄은 빼 둔다 (출고는 한 번에 한 거래처)
+        const before = lines.length;
+        for (let i = lines.length - 1; i >= 0; i -= 1) {
+          if (lines[i].order_item_id) lines.splice(i, 1);
+        }
+        if (before !== lines.length) toast('거래처를 바꿔서 불러온 주문 줄을 뺐습니다');
+        ed.paintLines();
+        paintShipBox();
+      });
+
+      kindSel.addEventListener('change', (e) => {
         kind = e.target.value;
         ed.paintLines();
+        paintShipBox();
       });
+
+      form.addEventListener('click', (e) => {
+        if (e.target.closest('[data-src-remove]')) setTimeout(paintShipBox, 0);
+      });
+      paintShipBox();
 
       form.addEventListener('submit', async (e) => {
         e.preventDefault();
         formErrorShow(form, '');
         const fd = new FormData(form);
-        const partnerId = fd.get('partner_id');
         const date = fd.get('date') || todayISO();
         const memo = String(fd.get('memo') || '').trim();
         if (!partnerId) return formErrorShow(form, '거래처를 선택해 주세요.');
         if (!lines.length) return formErrorShow(form, '품목을 1개 이상 추가해 주세요.');
+        if (kind === '반품' && lines.some((l) => l.order_item_id)) {
+          return formErrorShow(form, '주문에서 불러온 줄은 판매(출고)로만 등록할 수 있어요. 반품은 상품을 검색해 담아 주세요.');
+        }
+        const over = lines.filter((l) => l.order_item_id && (Number(l.qty) || 0) > (Number(l.remain) || 0));
+        if (over.length && !window.confirm(`미송보다 많이 보내는 줄이 ${over.length}줄 있습니다. 그대로 등록할까요?`)) return;
 
         const sign = kind === '반품' ? -1 : 1;
         const t = ed.totals();
         const btn = form.querySelector('button[type="submit"]');
+        const label = btn.textContent;
         btn.disabled = true;
         btn.textContent = '등록 중…';
 
-        const { data: slip, error: slipErr } = await sb.from('slips').insert({
-          date,
-          time: timeNow(),
-          partner_id: Number(partnerId),
-          kind,
-          memo,
-          total: t.supply,
-          payment: 0,
-          discount: 0,
-          vat: t.vat,
-          created_by: '대표자',
-          src: '',
-        }).select('id').single();
-
-        if (slipErr) {
+        let saved;
+        try {
+          saved = await saveSaleSlip({
+            date,
+            partnerId,
+            memo,
+            vat: t.vat,
+            items: lines.map((l) => ({ ...l, qty: sign * (Number(l.qty) || 0) })),
+          });
+        } catch (err) {
           btn.disabled = false;
-          btn.textContent = '전표 등록';
-          return formErrorShow(form, slipErr.message || '전표를 저장하지 못했습니다.');
+          btn.textContent = label;
+          return formErrorShow(form, err.message || '전표를 저장하지 못했습니다.');
         }
 
-        const rows = lines.map((l) => ({
-          slip_id: slip.id,
-          product_id: l.product_id,
-          code: l.code || '',
-          name: l.name || '',
-          color: l.color || '',
-          size: l.size || '',
-          qty: sign * (Number(l.qty) || 0),
-          price: Number(l.price) || 0,
-          amount: sign * (Number(l.qty) || 0) * (Number(l.price) || 0),
-          order_item_id: null,
-        }));
-
-        const { error: itemErr } = await sb.from('slip_items').insert(rows);
-        if (itemErr) {
-          await sb.from('slips').delete().eq('id', slip.id);
-          btn.disabled = false;
-          btn.textContent = '전표 등록';
-          return formErrorShow(form, `품목 저장 실패: ${itemErr.message || ''}`);
-        }
-
-        forget('slips', 'slipIndex');
+        forget('slips', 'slipIndex', 'products', 'orderItems', 'orders');
         closeSheet();
-        toast(`전표 #${slip.id}를 등록했습니다`);
-        if (state.tab === 'docs') renderDocs(true);
-        else if (state.tab === 'home') renderHome(true);
-        openSlip(slip.id);
+        const shippedN = lines.filter((l) => l.order_item_id).length;
+        toast(shippedN ? `출고 완료 · 전표 #${saved.id} (주문 ${shippedN}줄)` : `전표 #${saved.id}를 등록했습니다`);
+        if (RENDERERS[state.tab]) RENDERERS[state.tab](true);
+        openSlip(saved.id);
       });
     },
   });
@@ -1979,7 +2192,7 @@ async function openNewOrder() {
           time: timeNow(),
           partner_id: Number(partnerId),
           memo,
-          created_by: '대표자',
+          created_by: currentUserName(),
         }).select('id').single();
 
         if (orderErr) {
@@ -2188,6 +2401,12 @@ function handleSharedAction(e) {
 
   const holdFrom = e.target.closest('[data-hold-from-order]');
   if (holdFrom) { holdFromOrder(holdFrom.dataset.holdFromOrder); return true; }
+
+  const shipOrder = e.target.closest('[data-ship-order]');
+  if (shipOrder) { openNewSlip({ partnerId: shipOrder.dataset.partner, orderId: shipOrder.dataset.shipOrder }); return true; }
+
+  const shipPartner = e.target.closest('[data-ship-partner]');
+  if (shipPartner) { openNewSlip({ partnerId: shipPartner.dataset.shipPartner || '', ship: true }); return true; }
 
   const saveHold = e.target.closest('[data-save-hold-qty]');
   if (saveHold) {
