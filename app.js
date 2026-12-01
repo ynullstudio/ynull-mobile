@@ -237,6 +237,13 @@ async function bumpColumn(table, col, id, delta) {
    주문에서 출고한 줄(order_item_id)은 그 주문의 출고 수량(shipped)을 올린다.
    중간에 실패하면 이미 바꾼 재고·출고 수량과 전표를 되돌린다.
    items: { product_id, code, name, color, size, qty(부호 포함), price, order_item_id } */
+/* DB 함수 ypos_save_sale_slip 이 아직 없을 때 (sql/ypos_save_sale_slip.sql 을 SQL Editor에서 1회 실행하면 생김) */
+function isMissingFunction(err) {
+  const code = String((err && err.code) || '');
+  const m = String((err && err.message) || '').toLowerCase();
+  return code === 'PGRST202' || code === '42883' || m.includes('could not find the function');
+}
+
 async function saveSaleSlip({ date, partnerId, memo, items, vat }) {
   const rows = items.map((it) => ({
     product_id: it.product_id || null,
@@ -258,6 +265,23 @@ async function saveSaleSlip({ date, partnerId, memo, items, vat }) {
     if (r.order_item_id) shipped.set(r.order_item_id, (shipped.get(r.order_item_id) || 0) + r.qty);
   });
 
+  // 1순위: DB 함수 하나로 저장 (한 트랜잭션이라 중간에 끊겨도 일부만 저장되지 않음)
+  if (state.rpcSlip !== false) {
+    const { data: rpcId, error: rpcErr } = await sb.rpc('ypos_save_sale_slip', {
+      p_date: date,
+      p_partner_id: Number(partnerId),
+      p_memo: memo || '',
+      p_vat: vat,
+      p_items: rows,
+      p_time: timeNow(),
+      p_created_by: currentUserName(),
+    });
+    if (!rpcErr) { state.rpcSlip = true; return { id: rpcId, total, vat }; }
+    if (!isMissingFunction(rpcErr)) throw rpcErr;
+    state.rpcSlip = false; // 아직 함수를 안 만든 DB → 아래 방식으로
+  }
+
+  // 2순위(함수가 없을 때): 단계별 저장 + 실패 시 되돌리기
   const { data: slip, error: slipErr } = await sb.from('slips').insert({
     date,
     time: timeNow(),
