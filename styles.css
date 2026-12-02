@@ -1288,3 +1288,34 @@ details.more[open] > summary::after { content: "▴"; }
   .content { padding: 30px 44px 64px; }
   .app-header-inner { padding: 0 44px; }
 }
+/* ───────── 데스크탑 기능 맞추기: 영수증 이미지 · 업체내역 · 미수 · 전표 수정 ───────── */
+.slip-actions, .receipt-actions { flex-wrap: wrap; margin: 0 0 12px; }
+.receipt-actions { display: flex; gap: 8px; }
+.receipt-preview {
+  background: #e9ebef;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px;
+  display: flex;
+  justify-content: center;
+}
+.receipt-preview img {
+  width: 100%;
+  max-width: 420px;
+  height: auto;
+  display: block;
+  background: #fff;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+  -webkit-touch-callout: default;
+}
+.ledger-row.is-pay { border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); background: linear-gradient(90deg, var(--ok-soft), transparent 75%), var(--surface); }
+.ledger-row.is-carry { background: var(--surface-2); }
+.ledger-row .item-title .muted { margin-left: auto; }
+.recv-row.is-warn { border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); background: linear-gradient(90deg, var(--warn-soft), transparent 75%), var(--surface); }
+.recv-row.is-late { border-color: color-mix(in srgb, var(--danger) 50%, var(--border)); background: linear-gradient(90deg, var(--danger-soft), transparent 75%), var(--surface); }
+.recv-row.is-late .item-amount { color: var(--danger); }
+.check-row { display: flex; align-items: center; gap: 8px; min-height: 44px; font-size: 14px; color: var(--text); }
+.field .check-row input[type="checkbox"] { appearance: auto; -webkit-appearance: checkbox; width: 22px; height: 22px; padding: 0; margin: 0; border-radius: 4px; box-shadow: none; accent-color: var(--accent); flex: none; }
+.line.is-bad { border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); }
+.line .chip { margin-right: 4px; }
+.line-actions .btn-link { padding: 6px 4px; }

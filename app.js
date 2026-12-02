@@ -73,7 +73,7 @@ const state = {
   data: {},
   holdsMissing: false,
   pendingHolds: 0,
-  filter: { slipsPartner: 'all', ordersPartner: 'all', stock: 'all' },
+  filter: { slipsPartner: 'all', ordersPartner: 'all', stock: 'all', recvKind: '판매처', recvDue: 'due' },
 };
 
 let sb = null;
@@ -379,6 +379,11 @@ const loaders = {
     .order('date', { ascending: false })
     .order('time', { ascending: false })
     .order('id', { ascending: false }), { max: 200 }),
+
+  /* 잔액 계산용 전표 전체(최근 300건 제한 없음) — 미수 현황 */
+  ledger: () => fetchAll('slips', (q) => q
+    .select('id,partner_id,date,kind,total,vat,payment,discount')
+    .order('id', { ascending: true })),
 
   holds: () => fetchAll('defect_holds', (q) => q
     .select('*')
@@ -707,7 +712,7 @@ function moveCard(mv) {
 
 function segHTML(kind) {
   const active = kind === 'products' ? state.productsSegment : state.docsSegment;
-  const opts = kind === 'products' ? [['list', '상품'], ['moves', '입출고']] : [['slips', '전표'], ['partners', '거래처']];
+  const opts = kind === 'products' ? [['list', '상품'], ['moves', '입출고']] : [['slips', '전표'], ['partners', '거래처'], ['recv', '미수']];
   return `<div class="seg" data-seg="${kind}">${opts.map(([v, l]) =>
     `<button type="button" data-seg-value="${v}" class="${active === v ? 'is-active' : ''}">${l}</button>`).join('')}</div>`;
 }
@@ -928,6 +933,11 @@ function partnerCard(p, slips) {
 
 async function renderDocs(force) {
   const view = document.getElementById('view');
+  if (state.docsSegment === 'recv') {
+    if (!state.data.ledger) view.innerHTML = skeletonList(4);
+    await renderReceivables(view, force);
+    return;
+  }
   if (!state.data.slips) view.innerHTML = skeletonList(4);
 
   const [sRes, ptRes, idxRes] = await Promise.all([
@@ -1027,7 +1037,16 @@ function popSheet() {
     closeSheet();
     return;
   }
+  const top = sheetState.stack[sheetState.stack.length - 1];
+  if (top.stale && top.reload) { top.stale = false; paintSheet(); top.reload(); return; }
   paintSheet();
+}
+
+/* 시트가 열려 있으면 위에 쌓고(뒤로 가기 가능), 아니면 새로 연다 */
+function presentSheet(view) {
+  const sheet = document.getElementById('sheet');
+  if (sheetState.stack.length && sheet && !sheet.hidden) pushSheet(view);
+  else openSheet(view);
 }
 
 function paintSheet() {
@@ -1053,33 +1072,56 @@ function closeSheet() {
 /* ── 전표 상세 ─────────────────────────────────────────────── */
 async function openSlip(id) {
   const [ptRes, idxRes] = await Promise.all([settle(data('partners')), settle(data('slipIndex'))]);
-  const partners = byId(ptRes.ok ? ptRes.value : []);
-  const summary = slipSummaryMap(idxRes.ok ? idxRes.value : []);
+  let partners = byId(ptRes.ok ? ptRes.value : []);
+  let summary = slipSummaryMap(idxRes.ok ? idxRes.value : []);
   const cached = (state.data.slips && state.data.slips.rows) || [];
   let slip = cached.find((s) => String(s.id) === String(id));
 
-  if (!slip) {
+  async function fetchSlip() {
     const { data: rows, error } = await sb.from('slips').select('*').eq('id', id).limit(1);
-    if (error || !rows || !rows.length) {
+    if (error || !rows || !rows.length) return null;
+    return rows[0];
+  }
+  if (!slip) {
+    slip = await fetchSlip();
+    if (!slip) {
       toast('전표를 불러오지 못했습니다', true);
       return;
     }
-    slip = rows[0];
   }
 
   const sheet = {
+    reload: async () => {
+      const fresh = await fetchSlip();
+      if (!fresh) { toast('전표가 삭제됐거나 불러오지 못했습니다', true); popSheet(); return; }
+      slip = fresh;
+      const [p2, i2] = await Promise.all([settle(data('partners')), settle(data('slipIndex'))]);
+      if (p2.ok) partners = byId(p2.value);
+      if (i2.ok) summary = slipSummaryMap(i2.value);
+      if (sheetState.stack[sheetState.stack.length - 1] === sheet) paintSheet();
+    },
     html: () => {
       const sum = summary.get(slip.id) || { count: 0, qty: 0 };
       const total = num(slip.total) || 0;
       const vat = num(slip.vat) || 0;
+      const pay = num(slip.payment) || 0;
+      const disc = num(slip.discount) || 0;
+      const payWord = slip.kind === '매입' ? '지급' : '입금';
       return `${sheetHead(partnerLabel(partners, slip.partner_id), `전표 #${slip.id} · ${esc(fmtDateLabel(slip.date, slip.time))}`, {
-        actions: nonEmpty(slip.kind) ? badge(slip.kind, total < 0 ? 'danger' : 'accent') : '',
+        actions: nonEmpty(slip.kind) ? badge(slipKindLabel(slip, sum.qty), total < 0 ? 'danger' : 'accent') : '',
       })}
+      <div class="action-row slip-actions">
+        <button type="button" class="btn-primary btn-inline" data-receipt-img="${slip.id}">영수증 이미지</button>
+        <button type="button" class="btn-ghost btn-inline" data-edit-slip="${slip.id}">전표 수정</button>
+        <button type="button" class="btn-ghost btn-inline" data-open-ledger="${slip.partner_id}">업체내역</button>
+      </div>
       <div class="summary-strip cols-2">
         <div><span class="k">품목 · 수량</span><span class="v">${n0(sum.count)}건 · ${n0(sum.qty)}장</span></div>
         <div><span class="k">합계금액</span><span class="v${total < 0 ? ' neg' : ''}">${won(total + vat)}</span></div>
         <div><span class="k">공급가액</span><span class="v${total < 0 ? ' neg' : ''}">${won(total)}</span></div>
         <div><span class="k">부가세</span><span class="v${vat < 0 ? ' neg' : ''}">${won(vat)}</span></div>
+        ${pay || disc ? `<div><span class="k">${payWord}</span><span class="v" style="color:var(--ok)">${won(pay)}</span></div>
+        <div><span class="k">할인</span><span class="v">${won(disc)}</span></div>` : ''}
       </div>
       <div id="slip-items"><div class="skel skel-line" style="margin:6px 0"></div><div class="skel skel-row"></div></div>
       ${nonEmpty(slip.memo) ? `<div class="card" style="margin-top:14px"><div class="muted" style="font-size:11.5px;margin-bottom:4px">전표 메모</div><div style="font-size:13.5px">${esc(slip.memo)}</div></div>` : ''}
@@ -1087,7 +1129,7 @@ async function openSlip(id) {
         <summary>전표 정보</summary>
         <dl class="kv">
           <div class="kv-row"><dt>구분</dt><dd>${esc(slip.kind || '—')}</dd></div>
-          <div class="kv-row"><dt>결제</dt><dd>${won(slip.payment)}</dd></div>
+          <div class="kv-row"><dt>${payWord}</dt><dd>${won(slip.payment)}</dd></div>
           <div class="kv-row"><dt>할인</dt><dd>${won(slip.discount)}</dd></div>
           <div class="kv-row"><dt>작성자</dt><dd>${esc(slip.created_by || '—')}</dd></div>
           ${nonEmpty(slip.src) ? `<div class="kv-row"><dt>출처</dt><dd>${esc(slip.src)}</dd></div>` : ''}
@@ -1118,7 +1160,7 @@ async function openSlip(id) {
       }
     },
   };
-  openSheet(sheet);
+  presentSheet(sheet);
 }
 
 function itemLine(it) {
@@ -1150,10 +1192,17 @@ async function openPartner(id) {
   const sum = own.reduce((a, s) => a + (num(s.total) || 0), 0);
   const map = byId(partners);
 
-  openSheet({
+  const word = isBuyer(p) ? '미지급' : '미수';
+  const view = {
+    reload: () => paintSheet(),
     html: () => `${sheetHead(p.name || '거래처', esc(p.kind || '거래처'), { actions: chip(`전표 ${n0(own.length)}건`) })}
+      <div class="action-row" style="margin:0 0 10px">
+        <button type="button" class="btn-primary btn-inline" data-open-ledger="${p.id}">업체내역</button>
+        <button type="button" class="btn-ghost btn-inline" data-pay-partner="${p.id}">+ ${isBuyer(p) ? '지급' : '입금'} 등록</button>
+        ${isBuyer(p) ? '' : `<button type="button" class="btn-ghost btn-inline" data-pending-doc="${p.id}">미송내역 이미지</button>`}
+      </div>
       <div class="summary-strip cols-2">
-        <div><span class="k">누적 공급가액</span><span class="v${sum < 0 ? ' neg' : ''}">${won(sum)}</span></div>
+        <div><span class="k">현재 ${word}</span><span class="v" data-partner-balance>…</span></div>
         <div><span class="k">최근 전표</span><span class="v">${own.length ? esc(fmtDay(own[0].date)) : '—'}</span></div>
       </div>
       <dl class="kv">
@@ -1166,8 +1215,19 @@ async function openPartner(id) {
       </dl>
       <div class="sheet-section-title"><span>최근 전표</span><span class="count">${n0(own.length)}건</span></div>
       <div class="list">${own.slice(0, 12).map((s) => slipCard(s, map)).join('') || emptyHTML('전표가 없습니다')}</div>`,
-    after: () => {},
-  });
+    after: async (body) => {
+      const el = body.querySelector('[data-partner-balance]');
+      try {
+        const all = await fetchPartnerSlips(p.id);
+        const bal = shownBalance(p.kind, partnerBalance(p, all));
+        el.textContent = won(bal);
+        el.classList.toggle('neg', bal < 0);
+      } catch (err) {
+        el.textContent = '—';
+      }
+    },
+  };
+  presentSheet(view);
 }
 
 /* ── 상품 상세 ─────────────────────────────────────────────── */
@@ -1272,6 +1332,10 @@ async function openOrder(id) {
         <div><span class="k">미송 금액</span><span class="v" style="color:var(--warn)" data-sum-openamount>${won(t.openAmount)}</span></div>
       </div>
       ${t.open > 0 ? `<div class="action-row" style="margin:4px 0 8px"><button type="button" class="btn-primary btn-inline" data-ship-order="${order.id}" data-partner="${order.partner_id}">출고 → 판매 전표 (미송 ${n0(t.open)}장)</button></div>` : ''}
+      <div class="action-row" style="margin:4px 0 8px">
+        <button type="button" class="btn-ghost btn-inline" data-order-doc="${order.id}">주문확인서 이미지</button>
+        <button type="button" class="btn-ghost btn-inline" data-pending-doc="${order.partner_id}">미송내역 이미지</button>
+      </div>
       <div class="sheet-section-title"><span>품목 · 수량 수정</span><span class="count">${n0(items.length)}건</span></div>
       <div class="line-list">${items.length ? items.map((it) => orderItemLine(it, order)).join('') : emptyHTML('품목이 없습니다')}</div>
       <p class="note" style="text-align:left;padding:10px 2px 0">수량을 고친 뒤 <b>수량 저장</b>을 누르면 주문 품목(order_items.qty)에 바로 반영됩니다. <b>+ 보류</b>는 이 품목을 보류함으로 보냅니다.</p>
@@ -2052,6 +2116,10 @@ async function openNewSlip(opts) {
           <div class="stat-row"><span class="k" data-total-vat-label>부가세 (10%)</span><span class="v" data-total-vat>0원</span></div>
           <div class="stat-row total"><span class="k">합계금액</span><span class="v" data-total-sum>0원</span></div>
         </div>
+        <div class="form-grid">
+          <label class="field"><span>입금</span><input type="number" inputmode="numeric" name="payment" placeholder="0" /></label>
+          <label class="field"><span>할인</span><input type="number" inputmode="numeric" name="discount" placeholder="0" /></label>
+        </div>
         <p class="note" style="text-align:left;padding:2px">등록하면 상품 재고가 판매 수량만큼 줄고(반품은 늘고), 주문에서 불러온 줄은 그 주문의 출고 수량이 올라 미송이 줄어듭니다.</p>
         <p class="form-error" data-form-error hidden></p>
         <button class="btn-primary" type="submit">${shipMode ? '출고 등록' : '전표 등록'}</button>
@@ -2123,8 +2191,10 @@ async function openNewSlip(opts) {
         const fd = new FormData(form);
         const date = fd.get('date') || todayISO();
         const memo = String(fd.get('memo') || '').trim();
+        const payment = Math.round(Number(fd.get('payment')) || 0);
+        const discount = Math.round(Number(fd.get('discount')) || 0);
         if (!partnerId) return formErrorShow(form, '거래처를 선택해 주세요.');
-        if (!lines.length) return formErrorShow(form, '품목을 1개 이상 추가해 주세요.');
+        if (!lines.length && !payment && !discount) return formErrorShow(form, '품목이나 입금액을 입력해 주세요.');
         if (kind === '반품' && lines.some((l) => l.order_item_id)) {
           return formErrorShow(form, '주문에서 불러온 줄은 판매(출고)로만 등록할 수 있어요. 반품은 상품을 검색해 담아 주세요.');
         }
@@ -2140,20 +2210,31 @@ async function openNewSlip(opts) {
 
         let saved;
         try {
-          saved = await saveSaleSlip({
-            date,
-            partnerId,
-            memo,
-            vat: t.vat,
-            items: lines.map((l) => ({ ...l, qty: sign * (Number(l.qty) || 0) })),
-          });
+          if (!lines.length) {
+            // 상품 없이 입금·할인만 (데스크탑 판매 화면에서 품목 없이 입금만 처리한 것과 같음)
+            const partner = partnerMap.get(Number(partnerId)) || partnerMap.get(partnerId) || { id: partnerId };
+            saved = { id: await savePaymentSlip({ date, partner, payment, discount, memo }) };
+          } else {
+            saved = await saveSaleSlip({
+              date,
+              partnerId,
+              memo,
+              vat: t.vat,
+              items: lines.map((l) => ({ ...l, qty: sign * (Number(l.qty) || 0) })),
+            });
+            if (payment || discount) {
+              // 데스크탑 save_slip 은 같은 전표에 입금·할인을 함께 적는다
+              const { error: payErr } = await sb.from('slips').update({ payment, discount }).eq('id', saved.id);
+              if (payErr) toast(`전표 #${saved.id}는 저장됐지만 입금·할인을 적지 못했습니다. 전표 수정에서 다시 넣어 주세요.`, true);
+            }
+          }
         } catch (err) {
           btn.disabled = false;
           btn.textContent = label;
           return formErrorShow(form, err.message || '전표를 저장하지 못했습니다.');
         }
 
-        forget('slips', 'slipIndex', 'products', 'orderItems', 'orders');
+        forget('slips', 'slipIndex', 'products', 'orderItems', 'orders', 'ledger');
         closeSheet();
         const shippedN = lines.filter((l) => l.order_item_id).length;
         toast(shippedN ? `출고 완료 · 전표 #${saved.id} (주문 ${shippedN}줄)` : `전표 #${saved.id}를 등록했습니다`);
@@ -2295,6 +2376,957 @@ async function saveProductEdits(id) {
 /* =========================================================================
    탭 전환 / 새로고침
    ========================================================================= */
+/* =========================================================================
+   데스크탑(재고매출관리.py)과 같은 장부 규칙 — 잔액·업체내역·미수
+   ========================================================================= */
+const WEEK = '월화수목금토일';
+const SIZE_ORDER = ['XS', 'S', 'M', 'L', 'XL', '2XL', 'XXL', '3XL', 'XXXL', '4XL', '5XL', 'FREE', 'F'];
+const LENGTHS = ['롱', '미디', '숏', '크롭'];
+
+/* 2026-11-30 → 2026-11-30(월) (데스크탑 date_label) */
+function dateLabel(d) {
+  const s = String(d || '');
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return s;
+  const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  if (isNaN(dt.getTime())) return s;
+  return `${s}(${WEEK[(dt.getDay() + 6) % 7]})`;
+}
+
+/* 사이즈 정렬 순서 (데스크탑 size_rank) */
+function sizeRank(s) {
+  const u = String(s || '').toUpperCase();
+  for (let i = 0; i < LENGTHS.length; i += 1) {
+    const ln = LENGTHS[i];
+    if (u.startsWith(ln)) {
+      const rest = u.slice(ln.length);
+      const base = SIZE_ORDER.includes(rest) ? SIZE_ORDER.indexOf(rest) : (rest ? 98 : -1);
+      return (i + 1) * 100 + base;
+    }
+  }
+  return SIZE_ORDER.includes(u) ? SIZE_ORDER.indexOf(u) : 100;
+}
+
+const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+/* 영수증 품명: '품번 품명/칼라/사이즈' (데스크탑 item_title) */
+function itemTitle(it) {
+  const code = String(it.code === null || it.code === undefined ? '' : it.code);
+  const name = String(it.name || '');
+  const head = name.startsWith(code) ? name : `${code} ${name}`;
+  const opt = [it.color, it.size].filter(nonEmpty).join('/');
+  return opt ? `${head}/${opt}` : head;
+}
+
+const safeName = (text) => String(text || '').replace(/[^0-9A-Za-z가-힣()_-]/g, '_');
+
+/* 매입처는 잔액 부호를 뒤집어 '미지급'으로 보여 준다 (데스크탑 shown_balance) */
+const shownBalance = (partnerKind, raw) => (partnerKind === '매입처' ? -raw : raw);
+const isBuyer = (p) => Boolean(p && p.kind === '매입처');
+
+/* 전표 1장이 잔액에 더하는 값 (데스크탑 DELTA: 판매 +(합계+부가세−입금−할인), 매입은 반대) */
+function slipDelta(s) {
+  const v = (num(s.total) || 0) + (num(s.vat) || 0) - (num(s.payment) || 0) - (num(s.discount) || 0);
+  return s.kind === '매입' ? -v : v;
+}
+
+/* 상품 없이 돈만 오간 전표는 '입금'/'지급'(할인만이면 '할인') — 데스크탑 slip_kind_label */
+function slipKindLabel(s, qty) {
+  if (!(num(s.total) || 0) && !(qty || 0)) {
+    if (num(s.payment)) return s.kind === '매입' ? '지급' : '입금';
+    if (num(s.discount)) return '할인';
+  }
+  return s.kind || '';
+}
+
+/* 거래처의 전표 전체 (잔액 계산용 — 날짜·번호 순) */
+function fetchPartnerSlips(pid) {
+  return fetchAll('slips', (q) => q
+    .select('id,date,time,partner_id,kind,memo,total,payment,discount,vat,created_by')
+    .eq('partner_id', pid)
+    .order('date', { ascending: true })
+    .order('id', { ascending: true }));
+}
+
+/* 기초잔액 + 전표들. before={date,id} 면 그 전표 이전까지 (데스크탑 DB.balance) */
+function partnerBalance(partner, slips, before) {
+  let b = num(partner && partner.opening) || 0;
+  slips.forEach((s) => {
+    if (!before || s.date < before.date || (s.date === before.date && s.id < before.id)) b += slipDelta(s);
+  });
+  return b;
+}
+
+/* 전표 줄 요약 (판매 금액 / 반품 금액 / 수량) — 데스크탑 DB.slips 의 plus_amt·minus_amt·qty */
+async function slipLineSums(ids) {
+  const m = new Map();
+  for (const part of chunk(ids, 150)) {
+    const rows = await fetchAll('slip_items', (q) => q.select('slip_id,qty,amount').in('slip_id', part).order('id', { ascending: true }));
+    rows.forEach((r) => {
+      const s = m.get(r.slip_id) || { qty: 0, plus: 0, minus: 0 };
+      const q = num(r.qty) || 0;
+      const a = num(r.amount) || 0;
+      s.qty += q;
+      if (q > 0) s.plus += a;
+      if (q < 0) s.minus -= a;
+      m.set(r.slip_id, s);
+    });
+  }
+  return m;
+}
+
+async function partnerById(id) {
+  const rows = await data('partners');
+  return rows.find((p) => String(p.id) === String(id)) || null;
+}
+
+/* =========================================================================
+   영수증·주문확인서·미송내역 이미지 (데스크탑 receipt_data / order_doc / render_receipt_image)
+   ========================================================================= */
+const COMPANY_KEYS = ['company', 'address', 'phone', 'phone2', 'kakao', 'kakao2', 'owner', 'bizno', 'account', 'footer', 'paper'];
+
+/* 우리 회사 정보 (데스크탑 [내 정보] = settings 표). 읽을 수 없으면 빈 칸으로 */
+async function companyBlock() {
+  if (state.company && Date.now() - state.company.at < 10 * 60 * 1000) return state.company.value;
+  const conf = {};
+  try {
+    const { data: rows, error } = await sb.from('settings').select('key,value').in('key', COMPANY_KEYS);
+    if (!error) (rows || []).forEach((r) => { conf[r.key] = String(r.value || '').trim(); });
+  } catch (e) { /* 회사 정보 없이 그린다 */ }
+  const c = (k) => conf[k] || '';
+  const head = [
+    c('address'), c('phone') && `H.P : ${c('phone')}`, c('phone2') && `H.P : ${c('phone2')}`,
+    c('kakao') && `KakaoTalk : ${c('kakao')}`, c('kakao2') && `KakaoTalk : ${c('kakao2')}`,
+    c('owner') && `대표 : ${c('owner')}`, c('bizno') && `사업자번호 : ${c('bizno')}`,
+    c('account') && `입금계좌 : ${c('account')}`,
+  ].filter(Boolean);
+  const value = {
+    company: c('company'), head, paper: c('paper') || '80mm',
+    notes: c('footer').split(/\r?\n/).map((s) => s.trim()).filter(Boolean),
+  };
+  state.company = { value, at: Date.now() };
+  return value;
+}
+
+/* 영수증 한 장에 들어갈 내용 — 데스크탑 App.receipt_data 와 같은 순서·문구 */
+async function receiptData(sid) {
+  const { data: rows, error } = await sb.from('slips').select('*').eq('id', sid).limit(1);
+  if (error) throw error;
+  if (!rows || !rows.length) return null;
+  const s = rows[0];
+  const [itemRes, partner, pslips, company] = await Promise.all([
+    sb.from('slip_items').select('*').eq('slip_id', sid).order('id', { ascending: true }),
+    partnerById(s.partner_id),
+    fetchPartnerSlips(s.partner_id),
+    companyBlock(),
+  ]);
+  if (itemRes.error) throw itemRes.error;
+  const items = itemRes.data || [];
+  const pkind = partner ? partner.kind : '';
+  const pname = partner ? partner.name : `거래처 #${s.partner_id}`;
+  const prev = partnerBalance(partner, pslips, { date: s.date, id: s.id });
+  const next = prev + slipDelta(s);
+  const buy = s.kind === '매입';
+  const payWord = buy ? '지급' : '입금';
+  const q = (i) => num(i.qty) || 0;
+  const a = (i) => num(i.amount) || 0;
+  const saleA = items.filter((i) => q(i) > 0).reduce((t, i) => t + a(i), 0);
+  const retA = -items.filter((i) => q(i) < 0).reduce((t, i) => t + a(i), 0);
+  const total = num(s.total) || 0;
+  const vat = num(s.vat) || 0;
+  const totals = [['수량 합계', items.reduce((t, i) => t + q(i), 0), false], [`${buy ? '매입' : '판매'}금액`, saleA, false]];
+  if (retA) totals.push(['반품금액', retA, false]);
+  if (vat) totals.push(['부가세', vat, false]);
+  totals.push(['합계', total + vat, true]);
+  totals.push([payWord, num(s.payment) || 0, false]);
+  if (num(s.discount)) totals.push(['할인', num(s.discount), false]);
+  return {
+    ...company,
+    sid,
+    title: buy ? '매 입 전 표' : '영 수 증',
+    sub: buy ? '' : '(공급받는자)',
+    partner: pname,
+    stamp: `No.${sid}   ${dateLabel(s.date)} ${s.time || ''}`.trimEnd(),
+    user: s.created_by || '',
+    memo: s.memo || '',
+    items: items.map((i) => [itemTitle(i), num(i.price) || 0, q(i), a(i)]),
+    totals,
+    balance: [['전  잔', shownBalance(pkind, prev), false], ['당  잔', shownBalance(pkind, next), true]],
+    file_stem: `${s.date}_${sid}_${safeName(pname)}`,
+  };
+}
+
+/* 주문확인서 / 미송내역 — 데스크탑 App.order_doc. lines: [이름, 단가, 수량] */
+async function orderDocData(kind, partner, lines, stamp) {
+  const company = await companyBlock();
+  const items = lines.map(([name, price, qty]) => [name, price, qty, price * qty]);
+  const amount = items.reduce((t, i) => t + i[3], 0);
+  const vat = partner && Number(partner.vat) ? calcVat(amount) : 0;
+  const word = kind === 'order' ? '주문' : '미송';
+  const totals = [[`${word} 수량`, items.reduce((t, i) => t + i[2], 0), false], [`${word} 금액`, amount, false]];
+  if (vat) totals.push(['부가세', vat, false]);
+  totals.push(['합계', amount + vat, true]);
+  const pname = partner ? partner.name : '';
+  return {
+    ...company,
+    sid: null,
+    title: kind === 'order' ? '주 문 확 인 서' : '미 송 내 역',
+    sub: '',
+    partner: pname,
+    stamp,
+    user: currentUserName(),
+    memo: '',
+    items,
+    totals,
+    balance: [],
+    file_stem: `${todayISO()}_${kind === 'order' ? '주문확인서' : '미송내역'}_${safeName(pname)}`,
+  };
+}
+
+const RECEIPT_FONT = '"Malgun Gothic", "맑은 고딕", "Pretendard Variable", Pretendard, "Apple SD Gothic Neo", sans-serif';
+const fmtInt = (v) => nf.format(Math.trunc(num(v) || 0));
+
+/* 데스크탑 render_receipt_image 를 그대로 옮긴 그림 (640px 기준, 선명하게 2배로 그림) */
+async function renderReceiptImage(d, scale) {
+  const S = scale || 2;
+  const W = 640;
+  const pad = 30;
+  const font = (size, bold) => ({ size, css: `${bold ? 700 : 400} ${size}px ${RECEIPT_FONT}` });
+  const fTitle = font(34, true);
+  const fTo = font(28, true);
+  const fComp = font(28, true);
+  const fSmall = font(18);
+  const fBody = font(20);
+  const fBold = font(20, true);
+  const fBig = font(24, true);
+
+  // 웹 글꼴(프리텐다드)은 쓰는 글자만 내려받으므로 그리기 전에 미리 불러 둔다
+  const allText = [d.title, d.sub, d.partner, d.stamp, d.user, d.memo, d.company, ...(d.head || []), ...(d.notes || []),
+    ...d.items.map((i) => i[0]), ...d.totals.map((t) => t[0]), ...(d.balance || []).map((t) => t[0]),
+    '품명단가수량금액귀하입력비고0123456789,-* ·'].join('');
+  if (document.fonts && document.fonts.load) {
+    try { await Promise.all([document.fonts.load(fBody.css, allText), document.fonts.load(fBold.css, allText)]); } catch (e) { /* 기본 글꼴 */ }
+  }
+
+  function paint(ctx) {
+    let y = pad;
+    ctx.textBaseline = 'top';
+    const measure = (t, f) => { ctx.font = f.css; return ctx.measureText(t).width; };
+    const text = (t, x, f, color) => { ctx.font = f.css; ctx.fillStyle = color || '#000'; ctx.fillText(t, x, y); };
+    function wrap(t, f, width) {
+      const lines = [];
+      let cur = '';
+      for (const ch of String(t)) {
+        if (measure(cur + ch, f) > width && cur) { lines.push(cur); cur = ch; } else cur += ch;
+      }
+      if (cur) lines.push(cur);
+      return lines.length ? lines : [''];
+    }
+    function center(t, f, gap) {
+      const g = gap === undefined ? 8 : gap;
+      wrap(t, f, W - 2 * pad).forEach((ln) => {
+        text(ln, (W - measure(ln, f)) / 2, f);
+        y += f.size + g;
+      });
+    }
+    function rule(dash, gap) {
+      const g = gap === undefined ? 12 : gap;
+      y += Math.floor(g / 2);
+      ctx.strokeStyle = '#000';
+      if (dash) {
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (let x = pad; x < W - pad; x += 12) { ctx.moveTo(x, y + 0.5); ctx.lineTo(x + 6, y + 0.5); }
+        ctx.stroke();
+      } else {
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(pad, y);
+        ctx.lineTo(W - pad, y);
+        ctx.stroke();
+      }
+      y += g;
+    }
+    function row(label, value, f, color) {
+      text(label, pad, f, color);
+      text(value, W - pad - measure(value, f), f, color);
+      y += f.size + 10;
+    }
+
+    center(d.title, fTitle, 4);
+    if (d.sub) center(d.sub, fSmall);
+    y += 4;
+    center(`${d.partner} 귀하`, fTo);
+    center(d.stamp + (d.user ? `  ·  입력: ${d.user}` : ''), fSmall);
+    if (d.memo) center(`비고: ${d.memo}`, fSmall);
+    if (d.company || (d.head && d.head.length)) {
+      rule();
+      if (d.company) center(d.company, fComp);
+      (d.head || []).forEach((ln) => center(ln, fSmall, 6));
+    }
+    rule();
+    const colAmt = W - pad;
+    const colQty = W - pad - 170;
+    const colPrice = W - pad - 250;
+    text('품명', pad, fSmall);
+    [[colPrice, '단가'], [colQty, '수량'], [colAmt, '금액']].forEach(([x, t]) => text(t, x - measure(t, fSmall), fSmall));
+    y += fSmall.size + 4;
+    rule(false, 8);
+    d.items.forEach(([name, price, qty, amount]) => {
+      const color = qty < 0 ? '#C62828' : '#000';
+      wrap(name, fBold, W - 2 * pad).forEach((ln) => { text(ln, pad, fBold, color); y += fBold.size + 6; });
+      [[colPrice, fmtInt(price)], [colQty, fmtInt(qty)], [colAmt, fmtInt(amount)]].forEach(([x, t]) => text(t, x - measure(t, fBody), fBody, color));
+      y += fBody.size + 6;
+      rule(true, 8);
+    });
+    d.totals.forEach(([label, value, big]) => row(label, fmtInt(value), big ? fBig : fBody));
+    if (d.balance && d.balance.length) {
+      rule(false, 10);
+      d.balance.forEach(([label, value, big]) => row(label, fmtInt(value), big ? fBig : fBody));
+    }
+    if (d.notes && d.notes.length) {
+      rule(true, 12);
+      d.notes.forEach((note) => {
+        wrap(`* ${note}`, fSmall, W - 2 * pad).forEach((ln, i) => { text(ln, pad + (i ? 16 : 0), fSmall); y += fSmall.size + 6; });
+      });
+    }
+    return y + pad;
+  }
+
+  // 1) 높이 재기 2) 그 높이로 그리기
+  const probe = document.createElement('canvas').getContext('2d');
+  const H = Math.ceil(paint(probe));
+  const canvas = document.createElement('canvas');
+  canvas.width = W * S;
+  canvas.height = H * S;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(S, S);
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, W, H);
+  paint(ctx);
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('이미지를 만들지 못했습니다'))), 'image/png');
+  });
+}
+
+/* 이미지 보기 시트: 공유(카카오톡 등) · 복사 · 저장 */
+async function openImageSheet(makeDoc, opts) {
+  const o = opts || {};
+  let d;
+  let blob;
+  try {
+    toast('이미지 만드는 중…');
+    d = await makeDoc();
+    if (!d) { toast('내용을 찾지 못했습니다', true); return; }
+    blob = await renderReceiptImage(d);
+  } catch (err) {
+    toast(`이미지를 만들지 못했습니다: ${err.message || err}`, true);
+    return;
+  }
+  const fileName = `${d.file_stem}.png`;
+  const url = URL.createObjectURL(blob);
+  const file = typeof File === 'function' ? new File([blob], fileName, { type: 'image/png' }) : null;
+  const canShare = Boolean(file && navigator.canShare && navigator.share && navigator.canShare({ files: [file] }));
+  const canCopy = Boolean(window.ClipboardItem && navigator.clipboard && navigator.clipboard.write);
+  const title = d.title.replace(/ /g, '');
+  const view = {
+    html: () => `${sheetHead(o.title || title, esc(d.partner || ''))}
+      <div class="receipt-actions">
+        ${canShare ? '<button type="button" class="btn-primary btn-inline" data-img-share>공유 (카카오톡 등)</button>' : ''}
+        ${canCopy ? `<button type="button" class="${canShare ? 'btn-ghost' : 'btn-primary'} btn-inline" data-img-copy>이미지 복사</button>` : ''}
+        <button type="button" class="btn-ghost btn-inline" data-img-save>이미지 저장</button>
+      </div>
+      <div class="receipt-preview"><img src="${url}" alt="${esc(title)} 이미지" /></div>
+      <p class="note">데스크탑 [영수증 이미지 복사]와 같은 양식 · 이미지를 길게 눌러도 저장할 수 있어요</p>`,
+    after: (body) => {
+      const on = (sel, fn) => { const el = body.querySelector(sel); if (el) el.addEventListener('click', fn); };
+      on('[data-img-share]', async () => {
+        try { await navigator.share({ files: [file], title: fileName }); } catch (err) {
+          if (err && err.name !== 'AbortError') toast(`공유하지 못했습니다: ${err.message || err}`, true);
+        }
+      });
+      on('[data-img-copy]', async () => {
+        try {
+          await navigator.clipboard.write([new window.ClipboardItem({ 'image/png': blob })]);
+          toast('이미지를 복사했습니다 — 카카오톡 등에 붙여넣으세요');
+        } catch (err) { toast(`복사하지 못했습니다: ${err.message || err}`, true); }
+      });
+      on('[data-img-save]', () => {
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = fileName;
+        document.body.appendChild(a);
+        a.click();
+        setTimeout(() => a.remove(), 1000);
+      });
+    },
+  };
+  presentSheet(view);
+}
+
+function openReceiptImage(sid) {
+  return openImageSheet(() => receiptData(sid), { title: `영수증 · 전표 #${sid}` });
+}
+
+/* 주문확인서 (데스크탑 copy_order_confirmation: 주문 품목 전부, 주문일·줄 순) */
+async function openOrderConfirmation(orderId) {
+  return openImageSheet(async () => {
+    const [orders, items, partners] = await Promise.all([data('orders'), data('orderItems'), data('partners')]);
+    const order = orders.find((x) => String(x.id) === String(orderId));
+    if (!order) return null;
+    const rows = items.filter((it) => it.order_id === order.id).sort((a, b) => a.id - b.id);
+    if (!rows.length) return null;
+    const partner = partners.find((p) => p.id === order.partner_id);
+    return orderDocData('order', partner, rows.map((r) => [itemTitle(r), num(r.price) || 0, num(r.qty) || 0]), `주문일 ${dateLabel(order.date)}`);
+  }, { title: '주문확인서' });
+}
+
+/* 미송내역 (데스크탑 copy_pending_list: 그 거래처의 남은 미송 전부) */
+async function openPendingList(partnerId) {
+  return openImageSheet(async () => {
+    const [orders, items, partners] = await Promise.all([data('orders', true), data('orderItems', true), data('partners')]);
+    const partner = partners.find((p) => String(p.id) === String(partnerId));
+    const ordersById = byId(orders);
+    const rows = items
+      .map((it) => ({ it, o: ordersById.get(it.order_id) }))
+      .filter(({ it, o }) => o && String(o.partner_id) === String(partnerId) && remainOf(it) > 0)
+      .sort((a, b) => cmp(String(a.o.date || ''), String(b.o.date || '')) || (a.it.order_id - b.it.order_id)
+        || cmp(String(a.it.code || ''), String(b.it.code || '')) || cmp(String(a.it.color || ''), String(b.it.color || ''))
+        || (sizeRank(a.it.size) - sizeRank(b.it.size)) || (a.it.id - b.it.id));
+    if (!rows.length) { toast(`${partner ? partner.name : '거래처'}: 남은 미송이 없습니다`); return null; }
+    const stamp = `${dateLabel(todayISO())} 기준 · 주문 ${new Set(rows.map((r) => r.it.order_id)).size}건`;
+    return orderDocData('pending', partner, rows.map(({ it }) => [itemTitle(it), num(it.price) || 0, remainOf(it)]), stamp);
+  }, { title: '미송내역' });
+}
+
+/* =========================================================================
+   입금·할인 (데스크탑 업체내역 [입금/지급 등록] = 상품 없는 전표)
+   ========================================================================= */
+async function savePaymentSlip({ date, partner, payment, discount, memo }) {
+  const { data: slip, error } = await sb.from('slips').insert({
+    date,
+    time: timeNow(),
+    partner_id: Number(partner.id),
+    kind: isBuyer(partner) ? '매입' : '판매',
+    memo: memo || '',
+    total: 0,
+    payment: Math.round(payment) || 0,
+    discount: Math.round(discount) || 0,
+    vat: 0,
+    created_by: currentUserName(),
+    src: '',
+  }).select('id').single();
+  if (error) throw error;
+  return slip.id;
+}
+
+async function openPaymentForm(partnerId) {
+  const partner = await partnerById(partnerId);
+  if (!partner) { toast('거래처를 찾지 못했습니다', true); return; }
+  const word = isBuyer(partner) ? '지급' : '입금';
+  const formId = `pay-${Date.now()}`;
+  const view = {
+    html: () => `${sheetHead(`${word} 등록`, esc(partner.name))}
+      <form class="form-card" id="${formId}" novalidate>
+        <div class="form-grid">
+          <label class="field"><span>일자</span><input type="date" name="date" value="${todayISO()}" /></label>
+          <label class="field"><span>${word}액</span><input type="number" inputmode="numeric" name="payment" value="" placeholder="0" /></label>
+        </div>
+        <div class="form-grid">
+          <label class="field"><span>할인</span><input type="number" inputmode="numeric" name="discount" value="" placeholder="0" /></label>
+          <label class="field"><span>비고</span><input name="memo" autocomplete="off" /></label>
+        </div>
+        <p class="note" style="text-align:left;padding:2px">상품 없이 ${word}·할인만 있는 전표로 저장돼요(데스크탑 [${word} 등록]과 같음). ${isBuyer(partner) ? '미지급' : '미수'} 잔액이 그만큼 줄어요.</p>
+        <p class="form-error" data-form-error hidden></p>
+        <button class="btn-primary" type="submit">${word} 등록</button>
+      </form>`,
+    after: (body) => {
+      const form = body.querySelector(`#${formId}`);
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        formErrorShow(form, '');
+        const fd = new FormData(form);
+        const date = String(fd.get('date') || '');
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return formErrorShow(form, '일자를 2026-10-29 형식으로 입력하세요.');
+        const payment = Math.round(Number(fd.get('payment')) || 0);
+        const discount = Math.round(Number(fd.get('discount')) || 0);
+        if (!payment && !discount) return formErrorShow(form, `${word}액이나 할인을 입력하세요.`);
+        const btn = form.querySelector('button[type="submit"]');
+        btn.disabled = true;
+        try {
+          const id = await savePaymentSlip({ date, partner, payment, discount, memo: String(fd.get('memo') || '').trim() });
+          forget('slips', 'slipIndex', 'ledger');
+          toast(`${word} ${won(payment)} 등록 · 전표 #${id}`);
+          popSheet();
+          refreshTopSheet();
+          if (RENDERERS[state.tab]) RENDERERS[state.tab](true);
+        } catch (err) {
+          btn.disabled = false;
+          formErrorShow(form, err.message || '저장하지 못했습니다.');
+        }
+      });
+    },
+  };
+  presentSheet(view);
+}
+
+/* 아래에 깔린 시트(업체내역·전표 상세)를 다시 불러와 그린다 */
+function refreshTopSheet() {
+  sheetState.stack.forEach((v) => { v.stale = true; });
+  const top = sheetState.stack[sheetState.stack.length - 1];
+  if (!top) return;
+  top.stale = false;
+  if (top.reload) top.reload();
+  else paintSheet();
+}
+
+/* =========================================================================
+   업체내역 (데스크탑 HistoryTab)
+   ========================================================================= */
+function monthRange(offset) {
+  const now = new Date();
+  const first = new Date(now.getFullYear(), now.getMonth() + (offset || 0), 1);
+  const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  if (!offset) return [iso(first), todayISO()];
+  const last = new Date(first.getFullYear(), first.getMonth() + 1, 0);
+  return [iso(first), iso(last)];
+}
+
+async function openLedger(partnerId) {
+  const partner = await partnerById(partnerId);
+  if (!partner) { toast('거래처를 찾지 못했습니다', true); return; }
+  const buy = isBuyer(partner);
+  const word = buy ? '미지급' : '미수';
+  const payWord = buy ? '지급' : '입금';
+  const st = { range: monthRange(0), preset: 'this', loading: true, error: null, slips: [], sums: new Map() };
+
+  async function load() {
+    st.loading = true;
+    st.error = null;
+    paint();
+    try {
+      st.slips = await fetchPartnerSlips(partner.id);
+      const [f, t] = st.range;
+      const ids = st.slips.filter((s) => s.date >= f && s.date <= t).map((s) => s.id);
+      st.sums = await slipLineSums(ids);
+    } catch (err) {
+      st.error = err;
+    }
+    st.loading = false;
+    paint();
+  }
+
+  function paint() {
+    if (sheetState.stack[sheetState.stack.length - 1] === view) paintSheet();
+  }
+
+  function rowsHTML() {
+    if (st.loading) return '<div class="skel skel-row"></div><div class="skel skel-row"></div><div class="skel skel-row"></div>';
+    if (st.error) return errorHTML(st.error, '업체내역을 불러오지 못했습니다');
+    const [f, t] = st.range;
+    let bal = partnerBalance(partner, st.slips, { date: f, id: 0 });
+    const carry = bal;
+    const tot = { qty: 0, amt: 0, ret: 0, vat: 0, sum: 0, pay: 0, disc: 0 };
+    const rows = st.slips.filter((s) => s.date >= f && s.date <= t).map((s) => {
+      const sm = st.sums.get(s.id) || { qty: 0, plus: 0, minus: 0 };
+      bal += slipDelta(s);
+      const vat = num(s.vat) || 0;
+      const lineSum = (num(s.total) || 0) + vat;
+      const pay = num(s.payment) || 0;
+      const disc = num(s.discount) || 0;
+      tot.qty += sm.qty; tot.amt += sm.plus; tot.ret += sm.minus; tot.vat += vat; tot.sum += lineSum; tot.pay += pay; tot.disc += disc;
+      const kindLabel = slipKindLabel(s, sm.qty);
+      const parts = [];
+      if (sm.qty) parts.push(`${n0(sm.qty)}장`);
+      if (sm.plus) parts.push(`${buy ? '매입' : '판매'} ${n0(sm.plus)}`);
+      if (sm.minus) parts.push(`반품 ${n0(sm.minus)}`);
+      if (vat) parts.push(`부가세 ${n0(vat)}`);
+      if (pay) parts.push(`${payWord} ${n0(pay)}`);
+      if (disc) parts.push(`할인 ${n0(disc)}`);
+      return `<button type="button" class="item-card ledger-row${pay ? ' is-pay' : ''}" data-push-slip="${s.id}">
+        <span class="item-body">
+          <span class="item-title"><span class="t">${esc(dateLabel(s.date))}</span>${chip(kindLabel, pay ? 'chip-ok' : (lineSum < 0 ? 'chip-danger' : 'chip-accent'))}<span class="muted" style="font-size:11.5px">${esc(String(s.time || '').slice(0, 5))}</span></span>
+          <span class="item-sub">${parts.map((p) => `<span>${esc(p)}</span>`).join('<span class="dot">·</span>')}</span>
+          ${nonEmpty(s.memo) ? `<span class="item-sub"><span style="color:var(--text-2);font-weight:600">${esc(s.memo)}</span></span>` : ''}
+        </span>
+        <span class="item-meta">
+          <span class="item-amount${lineSum < 0 ? ' neg' : ''}">${lineSum ? won(lineSum) : '—'}</span>
+          <span class="item-date">잔액 ${n0(shownBalance(partner.kind, bal))}</span>
+        </span>
+      </button>`;
+    });
+    const carryRow = `<div class="item-card is-flat ledger-row is-carry">
+        <span class="item-body"><span class="item-title"><span class="t">이월</span></span><span class="item-sub"><span>${esc(dateLabel(f))} 이전까지</span></span></span>
+        <span class="item-meta"><span class="item-amount">${won(shownBalance(partner.kind, carry))}</span></span>
+      </div>`;
+    const totals = `<div class="totals-card" style="margin-top:12px">
+        <div class="stat-row"><span class="k">수량</span><span class="v">${n0(tot.qty)}장</span></div>
+        <div class="stat-row"><span class="k">${buy ? '매입' : '판매'}</span><span class="v">${won(tot.amt)}</span></div>
+        <div class="stat-row"><span class="k">반품</span><span class="v">${won(tot.ret)}</span></div>
+        <div class="stat-row"><span class="k">부가세</span><span class="v">${won(tot.vat)}</span></div>
+        <div class="stat-row"><span class="k">합계</span><span class="v">${won(tot.sum)}</span></div>
+        <div class="stat-row"><span class="k">${payWord}</span><span class="v">${won(tot.pay)}</span></div>
+        <div class="stat-row"><span class="k">할인</span><span class="v">${won(tot.disc)}</span></div>
+        <div class="stat-row total"><span class="k">현재 ${word}</span><span class="v">${won(shownBalance(partner.kind, bal))}</span></div>
+      </div>`;
+    return `<div class="list is-single">${carryRow}${rows.join('') || emptyHTML('이 기간에 거래가 없습니다')}</div>${totals}`;
+  }
+
+  const view = {
+    reload: load,
+    html: () => {
+      const [f, t] = st.range;
+      return `${sheetHead(partner.name || '거래처', `업체내역 · ${esc(partner.kind || '')}`)}
+      <div class="action-row" style="margin:0 0 10px">
+        <button type="button" class="btn-primary btn-inline" data-pay-partner="${partner.id}">+ ${payWord} 등록</button>
+        ${buy ? '' : `<button type="button" class="btn-ghost btn-inline" data-new-slip-for="${partner.id}">+ 거래 추가</button>`}
+      </div>
+      ${filterChips(st.preset, 'ledgerPreset', [['this', '이번달'], ['last', '지난달'], ['all', '전체']])}
+      <div class="form-grid" style="margin:8px 0 12px">
+        <label class="field"><span>시작</span><input type="date" value="${esc(f)}" data-ledger-from /></label>
+        <label class="field"><span>끝</span><input type="date" value="${esc(t)}" data-ledger-to /></label>
+      </div>
+      ${rowsHTML()}
+      <p class="note">전표를 누르면 영수증 이미지·수정 화면이 열려요 · 초록 줄 = ${payWord}</p>`;
+    },
+    after: (body) => {
+      body.querySelectorAll('[data-filter="ledgerPreset"]').forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const v = btn.dataset.value;
+          st.preset = v;
+          if (v === 'this') st.range = monthRange(0);
+          else if (v === 'last') st.range = monthRange(-1);
+          else {
+            // 전체 = 첫 거래일 ~ max(마지막 거래일, 오늘) (데스크탑 set_all)
+            const ds = st.slips.map((s) => s.date).filter(Boolean).sort();
+            st.range = [ds[0] || todayISO(), ds.length && ds[ds.length - 1] > todayISO() ? ds[ds.length - 1] : todayISO()];
+          }
+          load();
+        });
+      });
+      const fromEl = body.querySelector('[data-ledger-from]');
+      const toEl = body.querySelector('[data-ledger-to]');
+      const onDate = () => {
+        if (!fromEl.value || !toEl.value) return;
+        st.range = [fromEl.value, toEl.value];
+        st.preset = '';
+        load();
+      };
+      fromEl.addEventListener('change', onDate);
+      toEl.addEventListener('change', onDate);
+    },
+  };
+  presentSheet(view);
+  load();
+}
+
+/* =========================================================================
+   미수 현황 (데스크탑 ReceivablesTab · DB.receivables)
+   ========================================================================= */
+function receivableRows(partners, slips, kind) {
+  const agg = new Map();
+  slips.forEach((s) => {
+    const a = agg.get(s.partner_id) || { bal: 0, lastSale: null, lastPay: null, first: null };
+    a.bal += slipDelta(s);
+    if (num(s.total) && (!a.lastSale || s.date > a.lastSale)) a.lastSale = s.date;
+    if (num(s.payment) && (!a.lastPay || s.date > a.lastPay)) a.lastPay = s.date;
+    if (!a.first || s.date < a.first) a.first = s.date;
+    agg.set(s.partner_id, a);
+  });
+  const today = new Date(`${todayISO()}T00:00:00`);
+  return partners
+    .filter((p) => p.kind === kind)
+    .map((p) => {
+      const a = agg.get(p.id) || { bal: 0 };
+      const balance = shownBalance(kind, (num(p.opening) || 0) + a.bal);
+      const ref = a.lastPay || a.first;
+      const days = ref && balance > 0 ? Math.round((today - new Date(`${ref}T00:00:00`)) / 86400000) : null;
+      return { partner: p, balance, lastSale: a.lastSale, lastPay: a.lastPay, days };
+    });
+}
+
+async function renderReceivables(view, force) {
+  const [ptRes, lRes] = await Promise.all([settle(data('partners', force)), settle(data('ledger', force))]);
+  const partners = ptRes.ok ? ptRes.value : [];
+  const kind = state.filter.recvKind === '매입처' ? '매입처' : '판매처';
+  const word = kind === '매입처' ? '미지급' : '미수';
+  let rows = receivableRows(partners, lRes.ok ? lRes.value : [], kind);
+  if (state.filter.recvDue !== 'all') rows = rows.filter((r) => r.balance);
+  rows.sort((a, b) => b.balance - a.balance);
+  const total = rows.reduce((t, r) => t + r.balance, 0);
+  const late = rows.filter((r) => r.days !== null && r.days >= 60).length;
+  const card = (r) => {
+    const tone = r.days !== null && r.days >= 60 ? 'is-late' : (r.days !== null && r.days >= 30 ? 'is-warn' : '');
+    return `<button type="button" class="item-card recv-row ${tone}" data-open-ledger="${r.partner.id}">
+      <span class="thumb">${initials(r.partner.name)}</span>
+      <span class="item-body">
+        <span class="item-title"><span class="t">${esc(r.partner.name)}</span>${r.days !== null ? chip(`${r.days}일`, r.days >= 60 ? 'chip-danger' : (r.days >= 30 ? 'chip-warn' : '')) : ''}</span>
+        <span class="item-sub"><span>거래 ${esc(r.lastSale ? fmtDay(r.lastSale) : '-')}</span><span class="dot">·</span><span>${kind === '매입처' ? '지급' : '입금'} ${esc(r.lastPay ? fmtDay(r.lastPay) : '-')}</span>${nonEmpty(r.partner.phone) ? `<span class="dot">·</span><span>${esc(r.partner.phone)}</span>` : ''}</span>
+      </span>
+      <span class="item-meta"><span class="item-amount${r.balance < 0 ? ' neg' : ''}">${won(r.balance)}</span><span class="item-date">${word}</span></span>
+    </button>`;
+  };
+  view.innerHTML = `
+    ${segHTML('docs')}
+    ${ptRes.ok ? '' : errorHTML(ptRes.error, 'partners 테이블을 읽지 못했습니다')}
+    ${lRes.ok ? '' : errorHTML(lRes.error, 'slips 테이블을 읽지 못했습니다')}
+    ${filterChips(kind, 'recvKind', [['판매처', '판매처 미수'], ['매입처', '매입처 미지급']])}
+    ${filterChips(state.filter.recvDue, 'recvDue', [['due', '잔액 있는 곳만'], ['all', '전체 거래처']])}
+    <div class="card" style="display:flex;justify-content:space-between;align-items:baseline;gap:10px">
+      <span class="muted" style="font-size:12.5px">${kind} ${n0(rows.length)}곳 · 60일 이상 ${n0(late)}곳</span>
+      <span class="num" style="font-size:14px;font-weight:800">${word} ${won(total)}</span>
+    </div>
+    <div class="list">${rows.length ? rows.map(card).join('') : emptyHTML(`${word} 잔액이 있는 거래처가 없습니다`)}</div>
+    <p class="note">경과일 = 마지막 ${kind === '매입처' ? '지급' : '입금'}일(없으면 첫 거래일)부터 오늘까지 · 주황 30일, 빨강 60일 이상 · 누르면 업체내역</p>`;
+}
+
+/* =========================================================================
+   전표 수정 (데스크탑 SlipEditDialog → DB.apply_excel_edit)
+   ========================================================================= */
+function editSqlMissingHTML() {
+  return `<div class="banner" style="margin:0">
+    <div><b>전표 수정용 DB 함수가 아직 없어요.</b><br />
+    <span class="muted" style="font-size:12.5px">저장소의 <span class="mono">sql/ypos_edit_slip.sql</span> 을 Supabase → SQL Editor 에서 1회 실행하면 바로 쓸 수 있어요(표는 안 바꿈).</span></div>
+    <button type="button" class="btn-ghost btn-inline" data-copy-edit-sql>SQL 복사</button>
+  </div>`;
+}
+
+async function copyEditSql() {
+  try {
+    const res = await fetch('sql/ypos_edit_slip.sql', { cache: 'no-store' });
+    if (!res.ok) throw new Error(String(res.status));
+    const text = await res.text();
+    await navigator.clipboard.writeText(text);
+    toast('SQL을 복사했습니다 — Supabase SQL Editor에 붙여넣고 실행하세요');
+  } catch (err) {
+    toast('복사하지 못했습니다. 저장소의 sql/ypos_edit_slip.sql 을 열어 주세요.', true);
+  }
+}
+
+async function openSlipEdit(sid) {
+  const [slipRes, itemRes] = await Promise.all([
+    sb.from('slips').select('*').eq('id', sid).limit(1),
+    sb.from('slip_items').select('*').eq('slip_id', sid).order('id', { ascending: true }),
+  ]);
+  if (slipRes.error || !slipRes.data || !slipRes.data.length) { toast('전표를 불러오지 못했습니다', true); return; }
+  if (itemRes.error) { toast('품목을 불러오지 못했습니다', true); return; }
+  await settle(data('products'));
+  const s = slipRes.data[0];
+  const partner = await partnerById(s.partner_id);
+  const oldItems = itemRes.data || [];
+  const linked = oldItems.some((i) => i.product_id); // 앱에서 입력한 전표(재고와 연결됨)
+  const payWord = s.kind === '매입' ? '지급' : '입금';
+  const lines = oldItems.map((i) => ({
+    code: i.code || '', name: i.name || '', color: i.color || '', size: i.size || '',
+    qty: num(i.qty) || 0, price: num(i.price) || 0, product_id: i.product_id || null,
+  }));
+  const ed = { date: s.date, memo: s.memo || '', pay: num(s.payment) || 0, disc: num(s.discount) || 0, vatOn: Boolean(num(s.vat)) };
+  const pick = { mode: '', index: -1, query: '' }; // mode: add | bad | change
+  const products = () => ((state.data.products && state.data.products.rows) || []).slice().sort(productSort);
+  const formId = `slip-edit-${sid}`;
+
+  function sums() {
+    const total = lines.reduce((t, l) => t + (Number(l.qty) || 0) * (Number(l.price) || 0), 0);
+    const vat = ed.vatOn ? calcVat(total) : 0;
+    return { qty: lines.reduce((t, l) => t + (Number(l.qty) || 0), 0), total, vat };
+  }
+
+  function lineHTML(l, i) {
+    const bad = (Number(l.qty) || 0) < 0;
+    const opt = [l.color, l.size].filter(nonEmpty).join(' · ');
+    return `<div class="line${bad ? ' is-bad' : ''}" data-edit-line="${i}">
+      <div class="line-main">
+        ${bad ? '<span class="chip chip-danger">불량</span>' : ''}
+        ${nonEmpty(l.code) ? `<span class="line-code">${esc(l.code)}</span>` : ''}
+        <span class="line-name">${esc(l.name || '품목')}</span>
+      </div>
+      <div class="line-sub">${opt ? `<span class="opt">${esc(opt)}</span><span class="dot">·</span>` : ''}<span class="line-amount${bad ? ' neg' : ''}" data-edit-amount>${won((Number(l.qty) || 0) * (Number(l.price) || 0))}</span></div>
+      <div class="line-actions">
+        <label class="mini-field"><span>수량</span><input type="number" inputmode="numeric" step="1" value="${Number(l.qty) || 0}" data-edit-field="qty" /></label>
+        <label class="mini-field"><span>단가</span><input type="number" inputmode="numeric" step="1" value="${Number(l.price) || 0}" data-edit-field="price" /></label>
+        <span style="flex:1"></span>
+        <button type="button" class="btn-link" data-edit-change>상품 바꾸기</button>
+        <button type="button" class="btn-link danger" data-edit-remove>삭제</button>
+      </div>
+    </div>`;
+  }
+
+  function pickerHTML() {
+    if (!pick.mode) return '';
+    const label = pick.mode === 'bad' ? '불량 상품 고르기 (수량은 마이너스로 들어가요)' : (pick.mode === 'change' ? '바꿀 상품 고르기' : '추가할 상품 고르기');
+    return `<div class="card" style="display:grid;gap:8px">
+      <div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:13px">${label}</b><button type="button" class="btn-link" data-edit-pick-cancel>닫기</button></div>
+      <input type="search" data-edit-query placeholder="품번 · 품명 · 색상 검색" value="${esc(pick.query)}" autocomplete="off" />
+      <div class="picker-list" data-edit-results></div>
+    </div>`;
+  }
+
+  function resultsHTML() {
+    const q = pick.query.trim().toLowerCase();
+    const list = products().filter((p) => !p.dormant || q).filter((p) => !q || [p.code, p.name, p.color, p.size].join(' ').toLowerCase().includes(q)).slice(0, 30);
+    return list.length
+      ? list.map((p) => `<button type="button" class="picker-item" data-edit-pick="${p.id}">
+          <span class="pi-title">${esc(p.name || '')}</span>
+          <span class="pi-sub">${esc(String(p.code || ''))}${[p.color, p.size].filter(nonEmpty).length ? ` · ${esc([p.color, p.size].filter(nonEmpty).join(' · '))}` : ''} · ${won(p.price)}</span>
+        </button>`).join('')
+      : '<div class="picker-item" style="cursor:default"><span class="pi-sub">검색 결과가 없습니다</span></div>';
+  }
+
+  const view = {
+    html: () => {
+      const t = sums();
+      return `${sheetHead('전표 수정', `${esc(partner ? partner.name : '')} · ${esc(s.kind || '')} · #${sid}`)}
+      <form class="form-card" id="${formId}" novalidate>
+        <div data-edit-sql-missing hidden>${editSqlMissingHTML()}</div>
+        <div class="form-grid">
+          <label class="field"><span>일자</span><input type="date" name="date" value="${esc(ed.date)}" /></label>
+          <label class="field"><span>${payWord}</span><input type="number" inputmode="numeric" name="pay" value="${ed.pay || ''}" placeholder="0" /></label>
+        </div>
+        <div class="form-grid">
+          <label class="field"><span>할인</span><input type="number" inputmode="numeric" name="disc" value="${ed.disc || ''}" placeholder="0" /></label>
+          <label class="field check-field"><span>부가세</span><span class="check-row"><input type="checkbox" name="vat" ${ed.vatOn ? 'checked' : ''} /> 10% 적용</span></label>
+        </div>
+        <label class="field"><span>비고</span><input name="memo" value="${esc(ed.memo)}" autocomplete="off" /></label>
+        <div class="field"><span>품목 ${n0(lines.length)}줄</span><div class="line-list" data-edit-lines>${lines.length ? lines.map(lineHTML).join('') : '<p class="muted" style="font-size:12.5px;padding:4px 2px">품목이 없습니다 (입금·할인만 있는 전표)</p>'}</div></div>
+        <div class="action-row">
+          <button type="button" class="btn-ghost btn-inline" data-edit-add="add">+ 상품 추가</button>
+          <button type="button" class="btn-ghost btn-inline" data-edit-add="bad">+ 불량 추가</button>
+        </div>
+        <div data-edit-picker>${pickerHTML()}</div>
+        <div class="totals-card">
+          <div class="stat-row"><span class="k">수량</span><span class="v" data-edit-qty>${n0(t.qty)}장</span></div>
+          <div class="stat-row"><span class="k">공급가</span><span class="v" data-edit-total>${won(t.total)}</span></div>
+          <div class="stat-row"><span class="k">부가세</span><span class="v" data-edit-vat>${won(t.vat)}</span></div>
+          <div class="stat-row total"><span class="k">합계</span><span class="v" data-edit-sum>${won(t.total + t.vat)}</span></div>
+        </div>
+        <p class="note" style="text-align:left;padding:2px">${linked ? '재고와 연결된 전표예요. 저장하면 재고·주문 출고 수량도 함께 맞춰져요.' : '장끼에서 가져온 과거 전표라 재고는 바뀌지 않아요.'}</p>
+        <p class="form-error" data-form-error hidden></p>
+        <button class="btn-primary" type="submit">저장</button>
+      </form>`;
+    },
+    after: (body) => {
+      const form = body.querySelector(`#${formId}`);
+      const syncFields = () => {
+        const fd = new FormData(form);
+        ed.date = String(fd.get('date') || '');
+        ed.memo = String(fd.get('memo') || '');
+        ed.pay = Math.round(Number(fd.get('pay')) || 0);
+        ed.disc = Math.round(Number(fd.get('disc')) || 0);
+        ed.vatOn = Boolean(fd.get('vat'));
+      };
+      const repaint = () => { syncFields(); const y = body.scrollTop; paintSheet(); document.getElementById('sheet-body').scrollTop = y; };
+      const paintTotals = () => {
+        const t = sums();
+        const set = (sel, v) => { const el = form.querySelector(sel); if (el) el.textContent = v; };
+        set('[data-edit-qty]', `${n0(t.qty)}장`);
+        set('[data-edit-total]', won(t.total));
+        set('[data-edit-vat]', won(t.vat));
+        set('[data-edit-sum]', won(t.total + t.vat));
+      };
+      const results = form.querySelector('[data-edit-results]');
+      if (results) results.innerHTML = resultsHTML();
+      const queryEl = form.querySelector('[data-edit-query]');
+      if (queryEl) {
+        queryEl.addEventListener('input', () => { pick.query = queryEl.value; results.innerHTML = resultsHTML(); });
+        if (pick.mode) setTimeout(() => queryEl.focus({ preventScroll: false }), 30);
+      }
+
+      form.addEventListener('input', (e) => {
+        const f = e.target.closest('[data-edit-field]');
+        if (f) {
+          const row = f.closest('[data-edit-line]');
+          const i = Number(row.dataset.editLine);
+          lines[i][f.dataset.editField] = Math.round(Number(f.value) || 0);
+          const amt = (Number(lines[i].qty) || 0) * (Number(lines[i].price) || 0);
+          const el = row.querySelector('[data-edit-amount]');
+          el.textContent = won(amt);
+          el.classList.toggle('neg', amt < 0);
+        }
+        if (e.target.name === 'vat') ed.vatOn = e.target.checked;
+        paintTotals();
+      });
+      form.addEventListener('change', (e) => { if (e.target.name === 'vat') { ed.vatOn = e.target.checked; paintTotals(); } });
+
+      form.addEventListener('click', async (e) => {
+        if (e.target.closest('[data-copy-edit-sql]')) { copyEditSql(); return; }
+        const add = e.target.closest('[data-edit-add]');
+        if (add) { pick.mode = add.dataset.editAdd; pick.index = -1; pick.query = ''; repaint(); return; }
+        if (e.target.closest('[data-edit-pick-cancel]')) { pick.mode = ''; repaint(); return; }
+        const rm = e.target.closest('[data-edit-remove]');
+        if (rm) {
+          const i = Number(rm.closest('[data-edit-line]').dataset.editLine);
+          if (window.confirm('이 줄을 지울까요?')) { lines.splice(i, 1); pick.mode = ''; repaint(); }
+          return;
+        }
+        const ch = e.target.closest('[data-edit-change]');
+        if (ch) { pick.mode = 'change'; pick.index = Number(ch.closest('[data-edit-line]').dataset.editLine); pick.query = ''; repaint(); return; }
+        const pk = e.target.closest('[data-edit-pick]');
+        if (pk) {
+          const p = products().find((x) => String(x.id) === String(pk.dataset.editPick));
+          if (!p) return;
+          if (pick.mode === 'change' && lines[pick.index]) {
+            const l = lines[pick.index];
+            Object.assign(l, { code: p.code || '', name: p.name || '', color: p.color || '', size: p.size || '', product_id: p.id });
+            if (window.confirm(`단가도 이 상품의 도매가(${won(p.price)})로 바꿀까요?\n(취소: 지금 단가 ${won(l.price)} 유지)`)) l.price = num(p.price) || 0;
+          } else {
+            const raw = window.prompt(pick.mode === 'bad' ? '불량 수량 (양수로 적으면 돼요)' : '수량', '1');
+            if (raw === null) return;
+            const qn = Math.round(Number(raw) || 0);
+            if (!qn) return;
+            lines.push({
+              code: p.code || '', name: p.name || '', color: p.color || '', size: p.size || '',
+              qty: pick.mode === 'bad' ? -Math.abs(qn) : qn, price: num(p.price) || 0, product_id: p.id,
+            });
+          }
+          pick.mode = '';
+          repaint();
+        }
+      });
+
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        syncFields();
+        formErrorShow(form, '');
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(ed.date)) return formErrorShow(form, '일자를 2026-10-29 형식으로 입력하세요.');
+        const items = lines.map((l) => ({
+          code: l.code || '', name: l.name || '', color: l.color || '', size: l.size || '',
+          qty: Math.round(Number(l.qty) || 0), price: Math.round(Number(l.price) || 0),
+          product_id: linked ? (l.product_id || null) : null,
+        }));
+        const total = items.reduce((t, i) => t + i.qty * i.price, 0);
+        const btn = form.querySelector('button[type="submit"]');
+        btn.disabled = true;
+        btn.textContent = '저장 중…';
+        const { error } = await sb.rpc('ypos_edit_slip', {
+          p_id: Number(sid),
+          p_date: ed.date,
+          p_memo: ed.memo.trim(),
+          p_payment: ed.pay,
+          p_discount: ed.disc,
+          p_vat: ed.vatOn ? calcVat(total) : 0,
+          p_items: items,
+        });
+        btn.disabled = false;
+        btn.textContent = '저장';
+        if (error) {
+          if (isMissingFunction(error)) {
+            form.querySelector('[data-edit-sql-missing]').hidden = false;
+            return formErrorShow(form, '전표 수정용 DB 함수를 먼저 만들어야 해요(위 안내).');
+          }
+          return formErrorShow(form, error.message || '저장하지 못했습니다.');
+        }
+        forget('slips', 'slipIndex', 'products', 'orderItems', 'ledger');
+        toast(`전표 #${sid} 수정`);
+        popSheet();
+        refreshTopSheet();
+        if (RENDERERS[state.tab]) RENDERERS[state.tab](true);
+      });
+    },
+  };
+  pushSheet(view);
+}
+
 const RENDERERS = {
   home: renderHome,
   products: renderProducts,
@@ -2342,7 +3374,8 @@ function updateTabDots() {
 async function refresh() {
   const btn = document.getElementById('refresh-btn');
   btn.classList.add('is-busy');
-  forget('partners', 'products', 'slips', 'slipIndex', 'orders', 'orderItems', 'stockMoves', 'holds');
+  forget('partners', 'products', 'slips', 'slipIndex', 'orders', 'orderItems', 'stockMoves', 'holds', 'ledger');
+  state.company = null;
   try {
     await RENDERERS[state.tab](true);
     toast('새로고침 완료');
@@ -2401,6 +3434,18 @@ function handleViewClick(e) {
 function handleSharedAction(e) {
   if (e.target.closest('[data-close="sheet"]')) { closeSheet(); return true; }
   if (e.target.closest('[data-back]')) { popSheet(); return true; }
+
+  // 데스크탑에만 있던 기능: 영수증·주문확인서·미송내역 이미지, 전표 수정, 업체내역, 입금 등록
+  const act = (sel) => e.target.closest(sel);
+  let el;
+  if ((el = act('[data-receipt-img]'))) { openReceiptImage(el.dataset.receiptImg); return true; }
+  if ((el = act('[data-edit-slip]'))) { openSlipEdit(el.dataset.editSlip); return true; }
+  if ((el = act('[data-open-ledger]'))) { openLedger(el.dataset.openLedger); return true; }
+  if ((el = act('[data-pay-partner]'))) { openPaymentForm(el.dataset.payPartner); return true; }
+  if ((el = act('[data-order-doc]'))) { openOrderConfirmation(el.dataset.orderDoc); return true; }
+  if ((el = act('[data-pending-doc]'))) { openPendingList(el.dataset.pendingDoc); return true; }
+  if ((el = act('[data-push-slip]'))) { openSlip(el.dataset.pushSlip); return true; }
+  if ((el = act('[data-new-slip-for]'))) { openNewSlip({ partnerId: el.dataset.newSlipFor }); return true; }
 
   const step = e.target.closest('[data-step]');
   if (step) {
