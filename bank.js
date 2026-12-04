@@ -223,7 +223,7 @@ async function bankParseFile(file) {
   if (/\.csv$/i.test(file.name)) {
     // 국민은행 CSV 는 EUC-KR 인 경우가 많다
     let text = new TextDecoder('utf-8').decode(buf);
-    if (text.includes('�')) { try { text = new TextDecoder('euc-kr').decode(buf); } catch (e) { /* 그대로 */ } }
+    if (text.includes('\ufffd')) { try { text = new TextDecoder('euc-kr').decode(buf); } catch (e) { /* 그대로 */ } }
     wb = XLSX.read(text, { type: 'string' });
   } else {
     wb = XLSX.read(buf, { type: 'array', cellDates: false });
