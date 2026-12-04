@@ -26,9 +26,13 @@ const PROFIT_DEFAULTS = {
   vatType: '일반', // 일반 | 간이
   simpleRate: 15, // 간이과세 업종 부가율 (%)
   costPath: 'a', // a 상품 원가 | b 매입 전표 역산
-  cardMonthly: 1200000, // 대표님 단독 지출 — 사업자 카드 월 평균 사용액 (부가세 구분 없이 합계)
+  cardManual: 0, // 대표님 단독 지출 — 카드값 수동 입력 (0·빈칸이면 입출금 자동 연동)
   leaseCash: 617733, // 대표님 단독 지출 — 차량 리스 실제 출금 (현금)
 };
+
+/* 예전 기본값 — 카드값을 월 평균 1,200,000원으로 고정하던 값. 자동 연동으로 바뀌면서
+   저장된 설정에 이 값이 남아 있어도 수동 입력으로 되살리지 않습니다. */
+const PROFIT_CARD_LEGACY = 1200000;
 
 /* 차량 리스 세금계산서 합계금액 — 실제 출금과의 차이는 전기차 보조금 분할분 */
 const PROFIT_LEASE_INVOICE = 709400; // 709,400 − 91,667 = 617,733
@@ -81,6 +85,15 @@ const profitRound = (value) => {
   return n < 0 ? -Math.round(-n) : Math.round(n);
 };
 
+function profitCardManualOf(src) {
+  const saved = src && typeof src === 'object' ? src : {};
+  if (saved.cardManual !== undefined && saved.cardManual !== null && saved.cardManual !== '') {
+    return profitMoney(saved.cardManual, 0);
+  }
+  const legacy = profitMoney(saved.cardMonthly, 0);
+  return legacy > 0 && legacy !== PROFIT_CARD_LEGACY ? legacy : 0;
+}
+
 function profitSettings() {
   const saved = profitRead(PROFIT_STORE.settings, {});
   const src = saved && typeof saved === 'object' ? saved : {};
@@ -91,7 +104,9 @@ function profitSettings() {
     vatType: src.vatType === '간이' ? '간이' : '일반',
     simpleRate: profitPct(src.simpleRate, PROFIT_DEFAULTS.simpleRate),
     costPath: src.costPath === 'b' ? 'b' : 'a',
-    cardMonthly: profitMoney(src.cardMonthly, PROFIT_DEFAULTS.cardMonthly),
+    /* 카드값: 값이 있으면 수동, 0·빈칸이면 입출금(bank_tx) 자동 연동.
+       예전 설정(cardMonthly)은 기본값 1,200,000만 자동으로 넘기고, 직접 바꾼 값만 수동으로 살립니다. */
+    cardManual: profitCardManualOf(src),
     leaseCash: profitMoney(src.leaseCash, PROFIT_DEFAULTS.leaseCash),
   };
 }
@@ -213,6 +228,59 @@ const profitDayLabel = (iso) => `${Number(iso.slice(5, 7))}/${Number(iso.slice(8
 function profitPeriodText(month, bounds) {
   const days = Number(bounds.end.slice(8, 10));
   return `${profitDayLabel(bounds.start)}~${profitDayLabel(bounds.end)} · ${days}일`;
+}
+
+/* ── 카드값 — 통장 입출금(bank_tx) 자동 연동 ──────────────────
+   카드대금은 결제일에 통장에서 한 번에 빠져나갑니다.
+   · 그 달에 출금 기록이 아직 없으면 0원 — 빠지기 전까지는 이익으로 남겨 둡니다.
+   · 출금이 잡힌 날부터 그 금액만큼 유동현금에서 뺍니다.
+   · 분류(cat)가 '경비-카드대금'이거나, 받는분·메모에 카드사 이름이 있으면 카드값으로 봅니다.
+   · 입금(카드 취소·환불)은 되돌립니다. */
+const PROFIT_CARD_RE = /카드출금|카드대금|카드결제|카드청구|국민카드|kb카드|신한카드|삼성카드|현대카드|롯데카드|하나카드|비씨카드|bc카드|우리카드|농협카드|nh카드/i;
+
+function profitCardRow(row) {
+  if (!row) return false;
+  const cat = String(row.cat || '').trim();
+  if (cat === '제외') return false;
+  if (/카드/.test(cat)) return true;
+  return PROFIT_CARD_RE.test(`${row.name || ''} ${row.memo || ''}`);
+}
+
+function profitCardSum(rows, month) {
+  const m = String(month || '');
+  let total = 0;
+  let count = 0;
+  (rows || []).forEach((r) => {
+    if (!r || !String(r.date || '').startsWith(m)) return;
+    if (!profitCardRow(r)) return;
+    const amount = Math.abs(Number(r.amount) || 0);
+    const kind = String(r.kind || '');
+    if (kind === '입금') { total -= amount; return; }
+    if (kind !== '출금') return;
+    total += amount;
+    count += 1;
+  });
+  return { total: Math.max(0, Math.round(total)), count };
+}
+
+/* 그 달 카드값을 이 기기에서 볼 수 있는 통장 기록으로 계산 — 입출금 권한이 없으면 null */
+async function profitCardAuto(month, force) {
+  if (typeof bankCheckAccess !== 'function' || typeof bankRows !== 'function') return null;
+  try {
+    const access = await bankCheckAccess(force);
+    if (access !== true) return null;
+    return profitCardSum(await bankRows(`${month}-01`), month);
+  } catch (err) {
+    return null;
+  }
+}
+
+/* 카드값 줄에 붙는 설명 */
+function profitCardText(calc) {
+  if (calc.cardSource === 'manual') return '직접 입력한 금액입니다 (입출금 자동 연동 꺼짐)';
+  if (!calc.cardLinked) return '입출금 기록을 볼 수 없어 0원으로 계산했습니다';
+  if (!calc.cardCount) return '아직 출금 없음 · 0원';
+  return `실제 통장 출금 기준 · ${n0(calc.cardCount)}건`;
 }
 
 const profitPctText = (n, digits) => {
@@ -512,7 +580,14 @@ function profitCalc(month, ctx) {
 
   /* 대표님 단독 지출 — 디자이너와 나누지 않고 대표님 65% 몫에서만 뺍니다 */
   const lease = settings.leaseCash;
-  const card = settings.cardMonthly;
+  /* 카드값 — 수동 입력이 있으면 그 값을, 없으면 그 달 통장 카드대금 출금을 자동으로 */
+  const cardLinked = Boolean(ctx.card && typeof ctx.card === 'object');
+  const cardBankTotal = cardLinked ? Math.max(0, Math.round(Number(ctx.card.total) || 0)) : 0;
+  const cardBankCount = cardLinked ? Math.max(0, Math.round(Number(ctx.card.count) || 0)) : 0;
+  const cardManual = settings.cardManual > 0 ? settings.cardManual : 0;
+  const card = cardManual > 0 ? cardManual : cardBankTotal;
+  const cardSource = cardManual > 0 ? 'manual' : 'auto';
+  const cardCount = cardSource === 'auto' ? cardBankCount : 0;
   const ownerExpense = lease + card;
   const net = owner - ownerExpense; // 적자여도 0으로 막지 않습니다
 
@@ -551,6 +626,9 @@ function profitCalc(month, ctx) {
     owner,
     lease,
     card,
+    cardCount,
+    cardSource,
+    cardLinked,
     ownerExpense,
     net,
     totalExpense,
@@ -753,7 +831,7 @@ function profitRows(calc) {
       label: '카드값 (월)',
       value: -calc.card,
       deduct: true,
-      note: '사업자 카드 월 평균 사용액 · 부가세 구분 없이 합계로 반영',
+      note: profitCardText(calc),
     },
     {
       label: '대표님 실수령',
@@ -869,7 +947,8 @@ async function renderProfit(force) {
   if (month < months[0]) month = months[0];
   PROFIT_STATE.month = month;
 
-  const calc = profitCalc(month, { ...ctx, settings, shared: profitSharedOf(month) });
+  const card = await profitCardAuto(month, force);
+  const calc = profitCalc(month, { ...ctx, settings, shared: profitSharedOf(month), card });
   const hasSales = calc.sales.length > 0;
 
   view.innerHTML = `
@@ -1014,9 +1093,9 @@ function openProfitSettings(onSaved) {
         <p class="pnl-field-note">간이과세는 매출 공급가 × 부가율 × 부가세율로 계산하고 매입세액은 공제하지 않습니다(추정). 부가세는 손익에서 빼지 않고 화면 아래 「현금 유출」 카드에만 보여 줍니다.</p>
 
         <div class="sheet-section-title"><span>대표님 단독 지출</span><span class="count">65% 몫에서만 차감</span></div>
-        <label class="field"><span>카드값 (월)</span>
-          <input type="text" inputmode="numeric" data-profit-set-money="cardMonthly" value="${nf.format(s.cardMonthly)}" /></label>
-        <p class="pnl-field-note">사업자 카드로 한 달 평균 쓰는 금액입니다. 부가세 포함·별도 구분 없이 입력한 합계를 그대로 뺍니다.</p>
+        <label class="field"><span>카드값 (월) — 입출금 자동 연동</span>
+          <input type="text" inputmode="numeric" data-profit-set-money="cardManual" value="${s.cardManual ? nf.format(s.cardManual) : ''}" placeholder="0 (자동)" /></label>
+        <p class="pnl-field-note">비워 두면(0) 입출금에 기록된 통장 거래에서 <b>그 달 카드대금 출금</b>을 자동으로 가져옵니다. 결제일 전에는 0원(이익 유지)으로 두고, 통장에서 빠져나간 날부터 유동현금에서 차감합니다. 직접 넣고 싶을 때만 금액을 적으세요.</p>
         <label class="field"><span>차량 리스료 (현금 · 월)</span>
           <input type="text" inputmode="numeric" data-profit-set-money="leaseCash" value="${nf.format(s.leaseCash)}" /></label>
         <p class="pnl-field-note">세금계산서 합계금액 ${won(PROFIT_LEASE_INVOICE)} − 전기차 보조금 분할 ${won(PROFIT_LEASE_INVOICE - s.leaseCash)} = 실제 출금 ${won(s.leaseCash)}. 통장에서 나가는 현금 기준으로 뺍니다.</p>
@@ -1147,13 +1226,15 @@ async function profitHandleClick(e) {
 
   if (e.target.closest('[data-profit-cost]')) {
     const ctx = await profitLoad(false);
-    openProfitCost(profitCalc(PROFIT_STATE.month, { ...ctx, settings: profitSettings(), shared: profitSharedOf(PROFIT_STATE.month) }));
+    const card = await profitCardAuto(PROFIT_STATE.month, false);
+    openProfitCost(profitCalc(PROFIT_STATE.month, { ...ctx, settings: profitSettings(), shared: profitSharedOf(PROFIT_STATE.month), card }));
     return true;
   }
 
   if (e.target.closest('[data-profit-vat]')) {
     const ctx = await profitLoad(false);
-    const calc = profitCalc(PROFIT_STATE.month, { ...ctx, settings: profitSettings(), shared: profitSharedOf(PROFIT_STATE.month) });
+    const card = await profitCardAuto(PROFIT_STATE.month, false);
+    const calc = profitCalc(PROFIT_STATE.month, { ...ctx, settings: profitSettings(), shared: profitSharedOf(PROFIT_STATE.month), card });
     calc.partners = ctx.partners;
     openProfitVat(calc);
     return true;
@@ -1232,7 +1313,8 @@ async function profitHomeCard(force) {
   const shared = profitSharedOf(now);
   const settings = profitSettings();
   if (!ctx.slips.length) return;
-  const calc = profitCalc(now, { ...ctx, settings, shared });
+  const card = await profitCardAuto(now, force);
+  const calc = profitCalc(now, { ...ctx, settings, shared, card });
   const label = `${profitMonthLabel(now)} · 이번 달`;
   const oRate = profitPctText(100 - settings.designerRate, 0);
   const node = document.createElement('div');

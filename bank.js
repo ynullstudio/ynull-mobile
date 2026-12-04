@@ -461,16 +461,27 @@ function bankProfitMonths() {
 async function bankProfitCalc(month, force) {
   const ctx = await profitLoad(force);
   if (ctx.error) throw ctx.error;
-  return profitCalc(month, { ...ctx, settings: profitSettings(), shared: profitSharedOf(month) });
+  const card = await bankProfitCard(month);
+  return profitCalc(month, { ...ctx, settings: profitSettings(), shared: profitSharedOf(month), card });
 }
 
-/* 이번 달·저번 달 두 벌을 한 번에 (전표·상품은 profit.js 캐시를 그대로 씀) */
-async function bankProfitMonthCalcs(force) {
+/* 그 달 통장 카드대금(입출금 자동 연동) — 읽지 못하면 null(= 0원) */
+async function bankProfitCard(month) {
+  try {
+    return profitCardSum(await bankRows(`${month}-01`), month);
+  } catch (err) {
+    return null;
+  }
+}
+
+/* 이번 달·저번 달 두 벌을 한 번에 (전표·상품은 profit.js 캐시를 그대로 씀)
+   rows 를 넘기면 이미 읽은 통장 기록으로 카드값을 계산합니다(중복 조회 없음) */
+async function bankProfitMonthCalcs(force, rows) {
   const ctx = await profitLoad(force);
   if (ctx.error) throw ctx.error;
   const settings = profitSettings();
   const m = bankProfitMonths();
-  const of = (month) => profitCalc(month, { ...ctx, settings, shared: profitSharedOf(month) });
+  const of = (month) => profitCalc(month, { ...ctx, settings, shared: profitSharedOf(month), card: profitCardSum(rows || [], month) });
   return { prev: of(m.prev), now: of(m.now) };
 }
 
@@ -502,13 +513,13 @@ async function renderBank(view, force) {
     return;
   }
 
-  const [ptRes, rowsRes, pnlRes] = await Promise.all([
+  const [ptRes, rowsRes] = await Promise.all([
     settle(data('partners', force)),
     settle(bankRows()),
-    settle(bankProfitMonthCalcs(force)),
   ]);
   const partners = byId(ptRes.ok ? ptRes.value : []);
   const rows = rowsRes.ok ? rowsRes.value : [];
+  const pnlRes = rowsRes.ok ? await settle(bankProfitMonthCalcs(force, rows)) : { ok: false, error: rowsRes.error };
   const pnl = pnlRes.ok ? pnlRes.value : null;
 
   const withBal = rows.find((r) => r.balance !== null && r.balance !== undefined);
@@ -643,14 +654,14 @@ function bankProfitDrillHtml(calc, step) {
     ${cashOpen ? `<div class="bpd-cash">
       ${bankProfitLine('남은 금액', calc.owner, {})}
       ${bankProfitLine('리스료', calc.lease, { minus: true, sub: `현금 실출금 · 세금계산서 ${won(PROFIT_LEASE_INVOICE)} − 전기차 보조금 분할 ${won(PROFIT_LEASE_INVOICE - calc.lease)}` })}
-      ${bankProfitLine('카드값', calc.card, { minus: true, sub: '사업자 카드 월 평균' })}
+      ${bankProfitLine('카드값', calc.card, { minus: true, sub: profitCardText(calc) })}
       <div class="bpd-net${calc.net < 0 ? ' is-neg' : ''}">
         <span>= 유동현금${calc.deficit ? ' <i>적자</i>' : ''}</span>
         <strong>${profitAmount(calc.net)}</strong>
       </div>
     </div>` : ''}
   </div>
-  <p class="bpd-note">부가세는 손익이 아니라 현금 유출입니다. 리스료·카드값은 디자이너와 나누지 않고 대표님 몫에서만 뺍니다.</p>`;
+  <p class="bpd-note">부가세는 손익이 아니라 현금 유출입니다. 리스료·카드값은 디자이너와 나누지 않고 대표님 몫에서만 뺍니다. 카드값은 통장에서 카드대금이 빠져나간 날부터 차감됩니다.</p>`;
 }
 
 async function renderBankProfit(view, force) {
