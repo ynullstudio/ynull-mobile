@@ -738,7 +738,7 @@ async function bankHandleViewClick(e) {
   }
 }
 
-const bankViewNode = document.getElementById('view');
+const bankViewNode = document;
 if (bankViewNode) {
   bankViewNode.addEventListener('click', (e) => { bankHandleViewClick(e).catch(() => {}); }, true);
 }
