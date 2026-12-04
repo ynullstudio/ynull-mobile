@@ -650,10 +650,6 @@ function bankProfitDrillHtml(calc, step) {
       </div>
     </div>` : ''}
   </div>
-  <div class="bpd-actions">
-    <button type="button" class="btn-ghost btn-inline" data-bank-profit-shared>공동지출 수정</button>
-    <button type="button" class="btn-ghost btn-inline" data-bank-profit-settings>수익 설정</button>
-  </div>
   <p class="bpd-note">부가세는 손익이 아니라 현금 유출입니다. 리스료·카드값은 디자이너와 나누지 않고 대표님 몫에서만 뺍니다.</p>`;
 }
 
