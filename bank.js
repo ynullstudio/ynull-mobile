@@ -718,8 +718,8 @@ async function bankHandleViewClick(e) {
     BANK_PROFIT_VIEW.step = Number(stepBtn.dataset.bankProfitStep) === 2 ? 2 : 1;
     await renderBank(document.getElementById('view'), false);
     if (BANK_PROFIT_VIEW.step === 2) {
-      const cash = document.querySelector('.bpd-cash');
-      if (cash && cash.scrollIntoView) cash.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      const remain = document.querySelector('.bpd-remain');
+      if (remain && remain.scrollIntoView) remain.scrollIntoView({ block: 'start', behavior: 'smooth' });
     }
     return;
   }
