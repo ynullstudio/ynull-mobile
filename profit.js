@@ -420,7 +420,8 @@ async function profitLoad(force) {
   ]);
   /* 이름 연결 규칙 — 기존 `settings` 표의 한 행(JSON)에서 읽습니다 */
   const aRes = await settle(sb.from('settings').select('key,value').eq('key', PROFIT_ALIAS_SETTING).limit(1));
-  const aliasRow = aRes.ok && aRes.value && aRes.value[0] ? aRes.value[0] : null;
+  const aRows = aRes.ok && aRes.value && Array.isArray(aRes.value.data) ? aRes.value.data : [];
+  const aliasRow = aRows[0] || null;
   const aliases = profitAliasRowsFromJson(aliasRow ? aliasRow.value : '');
   profitSetAliases(aliases);
   return {
