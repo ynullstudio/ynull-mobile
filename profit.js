@@ -540,6 +540,8 @@ const profitIcon = {
   gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15.75a3.75 3.75 0 1 0 0-7.5 3.75 3.75 0 0 0 0 7.5z"/><path d="M19.5 12a7.5 7.5 0 0 0-.11-1.29l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.5 7.5 0 0 0-1.12-.65l-.36-2.54a.5.5 0 0 0-.5-.42h-3.84a.5.5 0 0 0-.5.42l-.36 2.54c-.4.18-.78.4-1.12.65l-2.39-.96a.5.5 0 0 0-.6.22L3.96 8.49a.5.5 0 0 0 .12.64l2.03 1.58A7.5 7.5 0 0 0 6 12c0 .44.04.87.11 1.29l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32a.5.5 0 0 0 .6.22l2.39-.96c.34.25.72.47 1.12.65l.36 2.54a.5.5 0 0 0 .5.42h3.84a.5.5 0 0 0 .5-.42l.36-2.54c.4-.18.78-.4 1.12-.65l2.39.96a.5.5 0 0 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58c.07-.42.11-.85.11-1.29z"/></svg>',
   chevron: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>',
   down: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>',
+  left: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg>',
+  right: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>',
 };
 
 const profitAmount = (v, forceSign) => {
@@ -562,12 +564,12 @@ function profitMonthBar(calc, months, month) {
   const prev = idx > 0 ? months[idx - 1] : null;
   const next = idx >= 0 && idx < months.length - 1 ? months[idx + 1] : null;
   return `<div class="pnl-monthbar">
-    <button type="button" class="pnl-monthbtn" data-profit-month="${prev || ''}" ${prev ? '' : 'disabled'} aria-label="이전 달">‹</button>
+    <button type="button" class="pnl-monthbtn" data-profit-month="${prev || ''}" ${prev ? '' : 'disabled'} aria-label="이전 달">${profitIcon.left}</button>
     <div class="pnl-monthlabel">
       <b>${esc(profitMonthLabel(month))}</b>
       <span>${esc(profitPeriodText(month, calc.bounds))}${calc.bounds.isNow ? ' · 이번 달' : ''}</span>
     </div>
-    <button type="button" class="pnl-monthbtn" data-profit-month="${next || ''}" ${next ? '' : 'disabled'} aria-label="다음 달">›</button>
+    <button type="button" class="pnl-monthbtn" data-profit-month="${next || ''}" ${next ? '' : 'disabled'} aria-label="다음 달">${profitIcon.right}</button>
   </div>`;
 }
 

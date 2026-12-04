@@ -1366,6 +1366,8 @@ details.more[open] > summary::after { content: "▴"; }
   line-height: 1;
   cursor: pointer;
 }
+.pnl-monthbtn { display: flex; align-items: center; justify-content: center; }
+.pnl-monthbtn svg { width: 18px; height: 18px; }
 .pnl-monthbtn:disabled { opacity: 0.32; cursor: default; }
 .pnl-monthlabel { display: grid; justify-items: center; gap: 1px; }
 .pnl-monthlabel b { font-size: 15px; font-weight: 750; letter-spacing: -0.01em; }
