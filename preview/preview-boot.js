@@ -8,7 +8,7 @@
   var real = fx.real;
   var params = new URLSearchParams(location.search);
   var screen = params.get('screen') || 'bank';
-  var useMissing = screen === 'miss';
+  var useMissing = params.get('miss') === '1';
   var ctx = useMissing ? fx.missing : real;
 
   /* ── 데이터 계층 교체 ─────────────────────────────────────── */
