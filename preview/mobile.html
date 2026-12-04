@@ -23,6 +23,7 @@
   var frame = document.getElementById('app-frame');
   var q = new URLSearchParams(location.search);
   var misses = Number(q.get('miss') || 0);
+  var autoNull = Number(q.get('auto') || 0);
 
   /* ── sb 스텁: update 호출을 기록하고 fixture 도 같이 바꾼다(DB 흉내) ── */
   function makeStub(fx) {
@@ -75,6 +76,13 @@
       var left = misses;
       fx.profit.products.forEach(function (p) {
         if (left > 0 && p.cost > 0) { p.cost = 0; left -= 1; }
+      });
+    }
+    /* ?auto=3 — 상품에 연결된 줄 중 몇 개의 product_id 를 비워 「자동 매칭」을 확인한다 */
+    if (autoNull > 0) {
+      var rest = autoNull;
+      fx.profit.items.forEach(function (it) {
+        if (rest > 0 && it.product_id !== null && it.code) { it.product_id = null; rest -= 1; }
       });
     }
 

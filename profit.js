@@ -1594,7 +1594,7 @@ function openProfitCatManage(calc) {
       <div class="pnl-cat-row-main"><span class="pnl-detail-code">${esc(g.code || '—')}</span><span class="pnl-detail-name">${esc(g.name || '이름 없음')}</span></div>
       <div class="pnl-cat-row-sub">${n0(g.qty)}장 · 매출 ${profitShort(g.amount)} · 마진 ${profitShort(Number(g.amount) - Number(g.cost))}</div>
       <div class="pnl-cat-row-foot">
-        ${pid ? `<button type="button" class="pnl-cat-chip" data-product-cat="${pid}">${esc(cat)} <i>▾</i></button>` : `<span class="pnl-cat-chip is-miss" title="상품 미연결">${esc(cat)} · 미연결</span>`}
+        ${pid ? `<button type="button" class="pnl-cat-chip" data-product-cat="${pid}" data-product-name="${esc(g.name || '')}" data-product-catnow="${esc(cat)}">${esc(cat)} <i>▾</i></button>` : `<span class="pnl-cat-chip is-miss" title="상품 미연결">${esc(cat)} · 미연결</span>`}
         ${chipHtml}
       </div>
     </div>`;
@@ -1835,7 +1835,12 @@ async function profitHandleClick(e) {
   if (productCat) {
     const pid = Number(productCat.dataset.productCat);
     const p = ((state.data.products && state.data.products.rows) || []).find((x) => Number(x.id) === pid);
-    openProfitCatPick({ productId: pid, name: (p && p.name) || '상품', current: (p && p.category) || '', from: 'manage' });
+    openProfitCatPick({
+      productId: pid,
+      name: productCat.dataset.productName || (p && p.name) || '상품',
+      current: productCat.dataset.productCatnow || (p && p.category) || '',
+      from: 'manage',
+    });
     return true;
   }
 
