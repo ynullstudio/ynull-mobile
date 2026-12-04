@@ -1613,6 +1613,7 @@ details.more[open] > summary::after { content: "▴"; }
   vertical-align: middle;
 }
 .pnl-tag.is-danger { color: var(--danger); background: var(--danger-soft); }
+.pnl-tag.is-ok { color: var(--ok); background: var(--ok-soft); }
 .pnl-mini { margin-left: 5px; font-style: normal; font-size: 10px; font-weight: 600; color: var(--warn); }
 .pnl-share {
   display: grid;

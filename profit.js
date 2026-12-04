@@ -593,7 +593,7 @@ function profitHero(calc) {
       <button type="button" class="pnl-gear" data-profit-settings aria-label="수익 설정">${profitIcon.gear}</button>
     </div>
     <strong class="pnl-net">${profitAmount(owner)}</strong>
-    <p class="pnl-hero-note">${note}${calc.deficit ? '<span class="pnl-deficit">영업이익 적자</span>' : ''}</p>
+    <p class="pnl-hero-note">${note}${calc.deficit ? ' <span class="pnl-deficit">영업이익 적자</span>' : ''}</p>
     ${negWarn}
     <div class="pnl-hero-grid">
       <div><span>매출</span><b>${profitShort(supply)}</b></div>
@@ -685,14 +685,14 @@ function profitRows(calc) {
       deduct: true,
       note: `매출세액 ${won(calc.vatOut)} − 매입세액 ${won(calc.vatIn)}${calc.sharedVat ? ` (전표 ${won(calc.vatInSlips)} + 공동 지출 ${won(calc.sharedVat)})` : ''}${calc.vatEstimated ? ' · 추정' : ''}${calc.vat < 0 ? ' · 환급 예상' : ''}`,
       action: 'vat',
-      tag: calc.vatEstimated ? '<span class="pnl-tag">추정</span>' : '',
+      tag: `${calc.vatEstimated ? '<span class="pnl-tag">추정</span>' : ''}${calc.vat < 0 ? '<span class="pnl-tag is-ok">환급</span>' : ''}`,
     },
     {
       label: '영업이익',
       value: calc.opProfit,
       note: `전체 이익 ${profitShort(calc.totalProfit)} − 세금 ${profitShort(calc.tax)} − 부가세 ${profitShort(calc.vat)}`,
       cls: 'is-key',
-      tag: calc.deficit ? '<span class="pnl-tag is-danger">영업이익 적자</span>' : '',
+      tag: calc.deficit ? '<span class="pnl-tag is-danger">적자</span>' : '',
     },
     {
       label: `디자이너 몫 (${dRate})`,
