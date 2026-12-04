@@ -1,30 +1,37 @@
 'use strict';
 
 /* =========================================================================
-   Y.POS · 이번 달 수익 (대표님 순수익)
+   Y.POS · 이번 달 수익 (대표님 실수령)
    ─ app.js 의 규칙·유틸을 그대로 쓰고, 탭 하나와 요약 카드만 덧붙입니다.
    ─ 전표·상품 데이터는 읽기만 합니다(스키마·데이터 변경 없음).
    ─ 배분 설정과 공동 지출은 이 기기(localStorage)에만 저장합니다.
 
-   계산 (2026-12-04 대표님 확정)
+   계산 (2026-12-04 저녁 대표님 확정 · 이 순서 그대로)
      ① 매출(공급가) − 원가 = 마진
      ② 마진 − 공동 지출(퀵비·사입 화물비·월세) = 전체 이익
-     ③ 세금 = 전체 이익 × 10%
-     ④ 부가세 = 매출세액 − 매입세액
-     ⑤ 영업이익 = 전체 이익 − 세금 − 부가세
-     ⑥ 디자이너 몫 = 영업이익 × 35% · 대표님 순수익 = 영업이익 × 65%
+     ③ 전체 이익 − 세금(전체 이익 × 10%) = 세후
+     ④ 세후를 디자이너 35% / 대표님 65%로 분배
+     ⑤ 대표님 65% 몫 − 대표님 단독 지출(리스 617,733 + 카드 1,200,000) = 대표님 실수령
+   ─ 부가세는 손익이 아닙니다. 매출세액은 고객에게 받아 대신 납부하는 통과 항목이라
+     이익에서 빼지 않고(빼면 이중 차감) 「현금 유출(손익 아님)」 카드에만 씁니다.
+   ─ 공동 지출은 디자이너와 나누고(2단계), 리스료·카드값은 대표님 몫에서만 뺍니다(5단계).
    ========================================================================= */
 
 const PROFIT_STORE = { settings: 'ypos.profit.settings.v1', shared: 'ypos.profit.shared.v1' };
 
 const PROFIT_DEFAULTS = {
-  designerRate: 35, // 영업이익 중 디자이너 몫 (%)
+  designerRate: 35, // 세후 이익 중 디자이너 몫 (%)
   taxRate: 10, // 전체 이익에 대한 세금 (%)
   vatRate: 10, // 부가세율 (%)
   vatType: '일반', // 일반 | 간이
   simpleRate: 15, // 간이과세 업종 부가율 (%)
   costPath: 'a', // a 상품 원가 | b 매입 전표 역산
+  cardMonthly: 1200000, // 대표님 단독 지출 — 사업자 카드 월 평균 사용액 (부가세 구분 없이 합계)
+  leaseCash: 617733, // 대표님 단독 지출 — 차량 리스 실제 출금 (현금)
 };
+
+/* 차량 리스 세금계산서 합계금액 — 실제 출금과의 차이는 전기차 보조금 분할분 */
+const PROFIT_LEASE_INVOICE = 709400; // 709,400 − 91,667 = 617,733
 
 const PROFIT_SHARED_ROWS = [
   { key: 'quick', label: '퀵비', hint: '퀵·택배 등 발송비' },
@@ -61,6 +68,19 @@ const profitPct = (value, fallback) => {
   return Math.min(100, Math.max(0, n));
 };
 
+/* 금액(원) — 저장·입력 모두 원 단위 정수 */
+const profitMoney = (value, fallback) => {
+  const n = num(value);
+  if (n === null || !Number.isFinite(n)) return fallback;
+  return Math.max(0, Math.round(n));
+};
+
+/* 반올림 — 적자(음수)에서도 부호 대칭이 되게 */
+const profitRound = (value) => {
+  const n = Number(value) || 0;
+  return n < 0 ? -Math.round(-n) : Math.round(n);
+};
+
 function profitSettings() {
   const saved = profitRead(PROFIT_STORE.settings, {});
   const src = saved && typeof saved === 'object' ? saved : {};
@@ -71,6 +91,8 @@ function profitSettings() {
     vatType: src.vatType === '간이' ? '간이' : '일반',
     simpleRate: profitPct(src.simpleRate, PROFIT_DEFAULTS.simpleRate),
     costPath: src.costPath === 'b' ? 'b' : 'a',
+    cardMonthly: profitMoney(src.cardMonthly, PROFIT_DEFAULTS.cardMonthly),
+    leaseCash: profitMoney(src.leaseCash, PROFIT_DEFAULTS.leaseCash),
   };
 }
 
@@ -470,11 +492,12 @@ function profitCalc(month, ctx) {
   vatOut = Math.round(vatOut);
   vatIn = Math.round(vatIn);
 
-  /* 공동 지출 → 전체 이익 → 세금 → 영업이익 → 65:35 */
+  /* 공동 지출 → 전체 이익 → 세금 → 세후 65:35 → 대표님 단독 지출 */
   const sharedCalc = profitSharedCalc(ctx.shared || profitSharedOf(month), settings);
   const shared = sharedCalc.totalSupply;
   const vatInSlips = vatIn;
-  /* 간이과세는 매입세액을 공제하지 않으므로 공동 지출 부가세도 더하지 않습니다 */
+  /* 간이과세는 매입세액을 공제하지 않으므로 공동 지출 부가세도 더하지 않습니다.
+     부가세는 손익이 아니라 「현금 유출」 카드에만 씁니다. */
   const vatInShared = settings.vatType !== '간이' ? sharedCalc.deductible : 0;
   vatIn += vatInShared;
   const vat = vatOut - vatIn;
@@ -483,10 +506,20 @@ function profitCalc(month, ctx) {
   const totalProfit = margin - shared;
   /* 이익이 없으면 세금은 0 (음수 이익에 세금을 더해 주지 않음) */
   const tax = totalProfit > 0 ? Math.round(totalProfit * (settings.taxRate / 100)) : 0;
-  const opProfit = totalProfit - tax - vat; // 적자여도 0으로 막지 않습니다
-  const deficit = opProfit < 0; // 영업이익 적자
-  const designer = Math.round(opProfit * (settings.designerRate / 100));
-  const owner = opProfit - designer;
+  const afterTax = totalProfit - tax;
+  const designer = profitRound(afterTax * (settings.designerRate / 100));
+  const owner = afterTax - designer;
+
+  /* 대표님 단독 지출 — 디자이너와 나누지 않고 대표님 65% 몫에서만 뺍니다 */
+  const lease = settings.leaseCash;
+  const card = settings.cardMonthly;
+  const ownerExpense = lease + card;
+  const net = owner - ownerExpense; // 적자여도 0으로 막지 않습니다
+
+  const deficit = net < 0; // 대표님 실수령 적자
+  const afterTaxDeficit = afterTax < 0;
+  /* 총 지출 = 원가 + 공동 지출 + 세금 + 디자이너 몫 + 리스 + 카드 (= 매출 − 실수령) */
+  const totalExpense = cost + shared + tax + designer + ownerExpense;
 
   const uncovered = missAmount + noItemAmount;
 
@@ -513,16 +546,22 @@ function profitCalc(month, ctx) {
     sharedVat: vatInShared,
     totalProfit,
     tax,
+    afterTax,
+    designer,
+    owner,
+    lease,
+    card,
+    ownerExpense,
+    net,
+    totalExpense,
     deficit,
+    afterTaxDeficit,
     vatOut,
     vatIn,
     vatInSlips,
     vat,
     vatEstimated,
     vatInZero,
-    opProfit,
-    designer,
-    owner,
     rate: {
       margin: supply ? (margin / supply) * 100 : 0,
       cost: saleQty ? (costedQty / saleQty) * 100 : 0,
@@ -575,34 +614,31 @@ function profitMonthBar(calc, months, month) {
 }
 
 function profitHero(calc) {
-  const { owner, opProfit, settings, supply, margin, shared } = calc;
+  const { net, owner, settings, lease, card, totalExpense, afterTax, designer } = calc;
   const oRate = profitPctText(100 - settings.designerRate, 0);
-  const note = opProfit === 0
-    ? '영업이익이 0원이라 나눌 금액이 없습니다'
-    : `영업이익 ${profitAmount(opProfit)} × ${oRate}`;
+  const note = `세후 ${profitAmount(afterTax)} − 디자이너 ${profitAmount(designer)} − 리스 ${profitAmount(lease)} − 카드 ${profitAmount(card)}`;
   const warnLines = [];
   if (calc.negativeSlips.length) {
     warnLines.push(`역마진 전표 ${n0(calc.negativeSlips.length)}건 포함 — 아래 원가 산정을 확인해 주세요.`);
   }
   if (calc.rate.amountCovered < 60) {
-    warnLines.push(`원가 반영 ${profitPctText(calc.rate.amountCovered)} — 원가 미입력분이 커서 마진·순수익이 실제보다 큽니다.`);
+    warnLines.push(`원가 반영 ${profitPctText(calc.rate.amountCovered)} — 원가 미입력분이 커서 마진·실수령이 실제보다 큽니다.`);
   }
   const negWarn = warnLines.length
     ? `<p class="pnl-hero-warn">${warnLines.map(esc).join('<br />')}</p>`
     : '';
-  return `<section class="pnl-hero${profitTone(owner)}">
+  return `<section class="pnl-hero${profitTone(net)}">
     <div class="pnl-hero-top">
-      <span class="pnl-eyebrow">${esc(profitMonthLabel(calc.month))} · 대표님 순수익</span>
+      <span class="pnl-eyebrow">${esc(profitMonthLabel(calc.month))} · 대표님 실수령</span>
       <button type="button" class="pnl-gear" data-profit-settings aria-label="수익 설정">${profitIcon.gear}</button>
     </div>
-    <strong class="pnl-net">${profitAmount(owner)}</strong>
-    <p class="pnl-hero-note">${note}${calc.deficit ? ' <span class="pnl-deficit">영업이익 적자</span>' : ''}</p>
-    ${negWarn}
-    <div class="pnl-hero-grid">
-      <div><span>매출</span><b>${profitShort(supply)}</b></div>
-      <div><span>마진</span><b>${profitShort(margin)}</b></div>
-      <div><span>공동 지출</span><b>${profitShort(shared)}</b></div>
+    <strong class="pnl-net">${profitAmount(net)}</strong>
+    <div class="pnl-hero-sub">
+      <div><span>대표님 ${oRate} 몫</span><b>${profitAmount(owner)}</b></div>
+      <div><span>총 지출</span><b>${profitAmount(totalExpense)}</b></div>
     </div>
+    <p class="pnl-hero-note">${note}${calc.deficit ? ' <span class="pnl-deficit">적자</span>' : ''}</p>
+    ${negWarn}
   </section>`;
 }
 
@@ -639,9 +675,12 @@ function profitRows(calc) {
   const { settings, rate } = calc;
   const dRate = profitPctText(settings.designerRate, settings.designerRate % 1 ? 1 : 0);
   const oRate = profitPctText(100 - settings.designerRate, (100 - settings.designerRate) % 1 ? 1 : 0);
+  const tRate = profitPctText(settings.taxRate, settings.taxRate % 1 ? 1 : 0);
   const sharedNote = calc.sharedItems.map((it) => `${it.label} ${profitShort(it.supply)}`).join(' · ') + (calc.sharedVat ? ` · 매입세액 +${profitShort(calc.sharedVat)}` : '');
   const pathNote = settings.costPath === 'b' ? '매입 전표 품목 평균단가' : '상품 원가 × 판매 수량';
-  const rows = [
+
+  /* 1층 — 사업 손익(디자이너와 공동): 1~4단계 */
+  const bizRows = [
     {
       label: '매출 (공급가)',
       value: calc.supply,
@@ -675,41 +714,75 @@ function profitRows(calc) {
       cls: 'is-key',
     },
     {
-      label: `세금 (전체 이익의 ${profitPctText(settings.taxRate, settings.taxRate % 1 ? 1 : 0)})`,
+      label: `세금 (전체 이익의 ${tRate})`,
       value: -calc.tax,
       deduct: true,
       note: calc.totalProfit > 0
-        ? `전체 이익 × ${profitPctText(settings.taxRate, settings.taxRate % 1 ? 1 : 0)} · 소득세 추정`
+        ? `전체 이익 × ${tRate} · 소득세 추정`
         : '이익이 없어 0원',
     },
     {
-      label: '부가세',
-      value: -calc.vat,
-      deduct: true,
-      note: `매출세액 ${won(calc.vatOut)} − 매입세액 ${won(calc.vatIn)}${calc.sharedVat ? ` (전표 ${won(calc.vatInSlips)} + 공동 지출 ${won(calc.sharedVat)})` : ''}${calc.vatEstimated ? ' · 추정' : ''}${calc.vat < 0 ? ' · 환급 예상' : ''}`,
-      action: 'vat',
-      tag: `${calc.vatEstimated ? '<span class="pnl-tag">추정</span>' : ''}${calc.vat < 0 ? '<span class="pnl-tag is-ok">환급</span>' : ''}`,
-    },
-    {
-      label: '영업이익',
-      value: calc.opProfit,
-      note: `전체 이익 ${profitShort(calc.totalProfit)} − 세금 ${profitShort(calc.tax)} − 부가세 ${profitShort(calc.vat)}`,
+      label: '세후 이익',
+      value: calc.afterTax,
+      note: `전체 이익 ${profitShort(calc.totalProfit)} − 세금 ${profitShort(calc.tax)}`,
       cls: 'is-key',
-      tag: calc.deficit ? '<span class="pnl-tag is-danger">적자</span>' : '',
+      tag: calc.afterTaxDeficit ? '<span class="pnl-tag is-danger">적자</span>' : '',
     },
     {
       label: `디자이너 몫 (${dRate})`,
       value: calc.designer,
-      note: `영업이익 × ${dRate}`,
+      note: `세후 이익 × ${dRate} — 리스료·카드값은 디자이너 몫에 들어가지 않습니다`,
     },
     {
-      label: `대표님 순수익 (${oRate})`,
+      label: `대표님 ${oRate} 몫`,
       value: calc.owner,
-      note: `영업이익 ${profitShort(calc.opProfit)} − 디자이너 몫 ${profitShort(calc.designer)}`,
-      cls: 'is-net',
+      note: `세후 이익 ${profitShort(calc.afterTax)} − 디자이너 몫 ${profitShort(calc.designer)}`,
+      cls: 'is-key',
     },
   ];
-  return rows.map((row) => profitRowHtml(row, calc)).join('');
+
+  /* 2층 — 대표님 단독 지출: 5단계 */
+  const ownRows = [
+    {
+      label: '차량 리스료 (현금)',
+      value: -calc.lease,
+      deduct: true,
+      note: `세금계산서 ${won(PROFIT_LEASE_INVOICE)} − 전기차 보조금 분할 ${won(PROFIT_LEASE_INVOICE - calc.lease)} = 실제 출금 ${won(calc.lease)}`,
+    },
+    {
+      label: '카드값 (월)',
+      value: -calc.card,
+      deduct: true,
+      note: '사업자 카드 월 평균 사용액 · 부가세 구분 없이 합계로 반영',
+    },
+    {
+      label: '대표님 실수령',
+      value: calc.net,
+      note: `대표님 ${oRate} 몫 ${profitShort(calc.owner)} − 리스 ${profitShort(calc.lease)} − 카드 ${profitShort(calc.card)}`,
+      cls: 'is-net',
+      tag: calc.deficit ? '<span class="pnl-tag is-danger">적자</span>' : '',
+    },
+  ];
+
+  const layer = (kind, tag, sub, rows, note) => `<div class="pnl-layer${kind === 'owner' ? ' is-owner' : ''}">
+    <div class="pnl-layer-head"><span class="pnl-layer-tag">${esc(tag)}</span><span class="pnl-layer-sub">${esc(sub)}</span></div>
+    ${rows.map((row) => profitRowHtml(row, calc)).join('')}
+    <p class="pnl-layer-note">${note}</p>
+  </div>`;
+
+  return layer(
+    'biz',
+    '사업 손익',
+    '디자이너와 공동 · 1~4단계',
+    bizRows,
+    '공동 지출은 이 층의 2단계에만 있습니다. 리스료·카드값은 여기에 없습니다 — 디자이너 몫은 리스·카드 이전 금액으로 정해집니다.',
+  ) + layer(
+    'owner',
+    '대표님 단독 지출',
+    '대표님 65% 몫에서만 · 5단계',
+    ownRows,
+    '공동 지출은 2단계, 리스료·카드값은 5단계에만 둡니다. 층을 섞으면 디자이너가 리스·카드값의 35%를 부당 부담합니다.',
+  );
 }
 
 function profitCostCard(calc) {
@@ -725,7 +798,7 @@ function profitCostCard(calc) {
     warn.push(`원가 미입력 품목 ${n0(calc.missItems)}건(${profitShort(calc.missAmount)})은 원가 0으로 계산됩니다.`);
   }
   if (missing) {
-    warn.push('그만큼 마진·순수익이 실제보다 크게 보입니다.');
+    warn.push('그만큼 마진·실수령이 실제보다 크게 보입니다.');
   }
   return `<div class="card pnl-card">
     <div class="section-head" style="margin:0 0 9px"><h2>원가 산정</h2><span class="count">매출의 ${profitPctText(coverage)}에 원가 반영</span></div>
@@ -748,15 +821,16 @@ function profitCostCard(calc) {
 
 function profitVatCard(calc) {
   const { settings } = calc;
-  const payLabel = calc.vat < 0 ? '환급 예상' : '납부 예상';
+  const payLabel = calc.vat < 0 ? '부가세 환급 예상' : '부가세 납부 예상';
   return `<div class="card pnl-card">
-    <div class="section-head" style="margin:0 0 9px"><h2>부가세</h2><span class="count">${esc(settings.vatType)}과세 ${settings.vatType === '간이' ? '· 간이 계산' : ''}</span></div>
+    <div class="section-head" style="margin:0 0 9px"><h2>현금 유출 (손익 아님)</h2><span class="count">${esc(settings.vatType)}과세${settings.vatType === '간이' ? ' · 간이 계산' : ''}</span></div>
     <div class="stat-row"><span class="k">매출세액</span><span class="v">${won(calc.vatOut)}</span></div>
     <div class="stat-row"><span class="k">매입세액 (전표)</span><span class="v">${won(calc.vatInSlips)}</span></div>
     ${calc.sharedVat ? `<div class="stat-row"><span class="k">매입세액 (공동 지출)</span><span class="v">${won(calc.sharedVat)}</span></div>` : ''}
-    <div class="stat-row"><span class="k">${payLabel}</span><span class="v${calc.vat < 0 ? ' pnl-ok-text' : ''}">${won(calc.vat)}</span></div>
+    <div class="pnl-subtotal" style="margin-top:8px"><span>${payLabel}</span><b>${won(calc.vat)}</b></div>
+    <p class="pnl-note">매출세액은 고객에게 받아 대신 납부하는 돈이라 손익에서 빼지 않습니다(빼면 이중 차감). 이 금액은 위 사업 손익·실수령 계산에 들어가지 않고, 통장에서 나가는 현금으로만 봅니다.</p>
     ${calc.vatEstimated ? '<p class="pnl-note">부가세 필드가 비어 있거나 간이과세 기준이라 <b>추정</b>입니다.</p>' : ''}
-    ${calc.vatInZero ? `<p class="pnl-note">매입세액 0원 매입 전표 ${n0(calc.vatInZero)}건 — 세금계산서를 받으면 부가세가 줄어 순수익이 늘어납니다.</p>` : ''}
+    ${calc.vatInZero ? `<p class="pnl-note">매입세액 0원 매입 전표 ${n0(calc.vatInZero)}건 — 세금계산서를 받으면 부가세가 줄어듭니다.</p>` : ''}
     <p class="pnl-note">부가세 신고는 분기 기준입니다. 이 금액은 월 단위 참고값입니다.</p>
     <div class="action-row" style="margin-top:10px">
       <button type="button" class="btn-ghost btn-inline" data-profit-vat>부가세 상세</button>
@@ -859,7 +933,7 @@ function openProfitShared(month) {
           <button type="button" class="btn-ghost btn-inline" data-profit-copy-prev>지난달 값 불러오기</button>
         </div>
         <p class="note">비어 있으면 11월 실측 기본값(월세 532,000 포함 · 퀵 150,000 · 사입 화물 150,000)으로 계산합니다. 저장하면 이 달 값으로 고정됩니다.</p>
-        <p class="note">공동 지출은 마진에서 먼저 빠지고, 남은 전체 이익에서 세금·부가세를 뺀 뒤 65:35로 나눕니다.</p>
+        <p class="note">공동 지출은 마진에서 먼저 빠지고, 남은 전체 이익에서 세금을 뺀 뒤 65:35로 나눕니다. 부가세는 손익이 아니므로 여기서 빼지 않습니다.</p>
       </div>`,
   };
   openSheet(view);
@@ -903,12 +977,12 @@ function openProfitSettings() {
   const s = profitSettings();
   const seg = (kind, value, label, current) => `<button type="button" data-profit-${kind}="${value}" class="${current === value ? 'is-active' : ''}">${label}</button>`;
   const view = {
-    html: () => `${sheetHead('수익 설정', '배분 비율 · 세율 · 부가세 · 원가 방식')}
+    html: () => `${sheetHead('수익 설정', '배분 비율 · 세율 · 부가세 · 단독 지출 · 원가 방식')}
       <div class="pnl-sheet">
-        <div class="sheet-section-title"><span>배분</span><span class="count">영업이익 기준</span></div>
+        <div class="sheet-section-title"><span>배분</span><span class="count">세후 이익 기준</span></div>
         <label class="field"><span>디자이너 몫 (%)</span>
           <input type="text" inputmode="decimal" data-profit-set="designerRate" value="${s.designerRate}" /></label>
-        <p class="pnl-field-note">영업이익의 ${profitPctText(s.designerRate, 0)}가 디자이너 몫, 나머지 ${profitPctText(100 - s.designerRate, 0)}가 대표님 순수익입니다.</p>
+        <p class="pnl-field-note">세후 이익의 ${profitPctText(s.designerRate, 0)}가 디자이너 몫, 나머지 ${profitPctText(100 - s.designerRate, 0)}가 대표님 몫입니다. 리스료·카드값은 이 비율에 넣지 않고 대표님 몫에서만 뺍니다.</p>
 
         <div class="sheet-section-title"><span>세금</span><span class="count">전체 이익 기준</span></div>
         <label class="field"><span>세율 — 전체 이익의 (%)</span>
@@ -921,7 +995,15 @@ function openProfitSettings() {
         <label class="field" data-profit-simple-field ${s.vatType === '간이' ? '' : 'hidden'}>
           <span>간이과세 부가율 (%)</span>
           <input type="text" inputmode="decimal" data-profit-set="simpleRate" value="${s.simpleRate}" /></label>
-        <p class="pnl-field-note">간이과세는 매출 공급가 × 부가율 × 부가세율로 계산하고 매입세액은 공제하지 않습니다(추정).</p>
+        <p class="pnl-field-note">간이과세는 매출 공급가 × 부가율 × 부가세율로 계산하고 매입세액은 공제하지 않습니다(추정). 부가세는 손익에서 빼지 않고 화면 아래 「현금 유출」 카드에만 보여 줍니다.</p>
+
+        <div class="sheet-section-title"><span>대표님 단독 지출</span><span class="count">65% 몫에서만 차감</span></div>
+        <label class="field"><span>카드값 (월)</span>
+          <input type="text" inputmode="numeric" data-profit-set-money="cardMonthly" value="${nf.format(s.cardMonthly)}" /></label>
+        <p class="pnl-field-note">사업자 카드로 한 달 평균 쓰는 금액입니다. 부가세 포함·별도 구분 없이 입력한 합계를 그대로 뺍니다.</p>
+        <label class="field"><span>차량 리스료 (현금 · 월)</span>
+          <input type="text" inputmode="numeric" data-profit-set-money="leaseCash" value="${nf.format(s.leaseCash)}" /></label>
+        <p class="pnl-field-note">세금계산서 합계금액 ${won(PROFIT_LEASE_INVOICE)} − 전기차 보조금 분할 ${won(PROFIT_LEASE_INVOICE - s.leaseCash)} = 실제 출금 ${won(s.leaseCash)}. 통장에서 나가는 현금 기준으로 뺍니다.</p>
 
         <div class="sheet-section-title"><span>원가</span></div>
         <div class="seg pnl-seg" data-profit-pathseg>${seg('path', 'a', '상품 원가', s.costPath)}${seg('path', 'b', '매입 전표 역산', s.costPath)}</div>
@@ -1096,6 +1178,10 @@ async function profitHandleClick(e) {
       const key = el.dataset.profitSet;
       patch[key] = profitPct(num(el.value), PROFIT_DEFAULTS[key]);
     });
+    body.querySelectorAll('[data-profit-set-money]').forEach((el) => {
+      const key = el.dataset.profitSetMoney;
+      patch[key] = profitMoney(el.value, PROFIT_DEFAULTS[key]);
+    });
     const vatBtn = body.querySelector('[data-profit-vattype].is-active');
     if (vatBtn) patch.vatType = vatBtn.dataset.profitVattype === '간이' ? '간이' : '일반';
     const pathBtn2 = body.querySelector('[data-profit-pathseg] [data-profit-path].is-active');
@@ -1133,20 +1219,21 @@ async function profitHomeCard(force) {
   if (!ctx.slips.length) return;
   const calc = profitCalc(now, { ...ctx, settings, shared });
   const label = `${profitMonthLabel(now)} · 이번 달`;
+  const oRate = profitPctText(100 - settings.designerRate, 0);
   const node = document.createElement('div');
   node.className = 'pnl-homewrap';
   node.innerHTML = `<button type="button" class="pnl-home" data-goto="profit">
-    <span class="pnl-home-top"><span class="pnl-home-eyebrow">대표님 순수익 <i>${esc(label)}</i>${calc.deficit ? '<em class="pnl-deficit">적자</em>' : ''}</span>${profitIcon.chevron}</span>
-    <span class="pnl-home-net${profitTone(calc.owner)}">${profitAmount(calc.owner)}</span>
-    <span class="pnl-home-sub">매출 ${profitShort(calc.supply)} · 마진 ${profitShort(calc.margin)} · 영업이익 ${profitShort(calc.opProfit)}</span>
-    <span class="pnl-home-sub muted">공동 지출 ${profitShort(calc.shared)} · 디자이너 몫 ${profitShort(calc.designer)}</span>
+    <span class="pnl-home-top"><span class="pnl-home-eyebrow">대표님 실수령 <i>${esc(label)}</i>${calc.deficit ? '<em class="pnl-deficit">적자</em>' : ''}</span>${profitIcon.chevron}</span>
+    <span class="pnl-home-net${profitTone(calc.net)}">${profitAmount(calc.net)}</span>
+    <span class="pnl-home-sub">매출 ${profitShort(calc.supply)} · 마진 ${profitShort(calc.margin)} · 대표님 ${oRate} 몫 ${profitShort(calc.owner)}</span>
+    <span class="pnl-home-sub muted">리스 ${profitShort(calc.lease)} · 카드 ${profitShort(calc.card)} · 총 지출 ${profitShort(calc.totalExpense)}</span>
   </button>`;
   const tiles = view.querySelector('.tiles');
   view.insertBefore(node, tiles);
 }
 
 /* ── 탭 등록 ───────────────────────────────────────────────── */
-TAB_META.profit = { title: '이번 달 수익', sub: '매출 → 원가 → 공동 지출 → 65:35' };
+TAB_META.profit = { title: '이번 달 수익', sub: '매출 → 원가 → 공동 지출 → 65:35 → 실수령' };
 RENDERERS.profit = renderProfit;
 
 const profitPrevHome = RENDERERS.home;

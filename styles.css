@@ -1437,6 +1437,34 @@ details.more[open] > summary::after { content: "▴"; }
 
 .pnl-card { margin-bottom: 10px; }
 .pnl-pnl { padding: 4px 14px 14px; }
+
+/* 손익 — 사업 손익 / 대표님 단독 지출 두 층 */
+.pnl-layer-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 7px; padding: 6px 0 8px; }
+.pnl-layer-tag { font-size: 11.5px; font-weight: 750; letter-spacing: -0.01em; color: var(--text-2); }
+.pnl-layer-sub { font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.pnl-layer-head + .pnl-row { border-top: 0; padding-top: 2px; }
+.pnl-layer-note { margin: 8px 0 2px; font-size: 11px; line-height: 1.5; color: var(--muted); word-break: keep-all; }
+.pnl-layer.is-owner {
+  margin: 14px -8px 0;
+  padding: 10px 8px 6px;
+  border-radius: 13px;
+  border: 1px solid var(--border-soft);
+  background: var(--surface-2);
+}
+.pnl-layer.is-owner .pnl-layer-tag { color: var(--accent); }
+.pnl-layer.is-owner .pnl-row:first-of-type { border-top: 0; padding-top: 2px; }
+.pnl-hero-sub {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 20px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+.pnl-hero-sub > div { display: grid; gap: 2px; min-width: 0; }
+.pnl-hero-sub span { font-size: 11px; color: rgba(226, 234, 255, 0.58); }
+.pnl-hero-sub b { font-size: 13.5px; font-weight: 720; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
 .pnl-row { padding: 9px 0; border-top: 1px solid var(--border-soft); }
 .pnl-row:first-child { border-top: 0; padding-top: 8px; }
 .pnl-line { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
