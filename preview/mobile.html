@@ -35,7 +35,7 @@
     w.eval("state.bankAccess = true; state.docsSegment = 'bank'; switchTab('docs');");
     if (!wired) {
       wired = true;
-      var m = /[?&]y=(\d+)/.exec(location.search);
+      var m = /[?&]y=([0-9]+)/.exec(location.search);
       var y = m ? Number(m[1]) : 0;
       var again = function () {
         w.eval("state.bankAccess = true; state.docsSegment = 'bank'; switchTab('docs');");
@@ -46,7 +46,7 @@
     }
   }
   frame.addEventListener('load', function () { setTimeout(wire, 400); });
-  var mh = /[?&]h=(\d+)/.exec(location.search);
+  var mh = /[?&]h=([0-9]+)/.exec(location.search);
   if (mh) frame.style.height = Number(mh[1]) + 'px';
 })();
 </script>
