@@ -20,38 +20,43 @@
   bankCheckAccess = function () { return Promise.resolve(true); };
   profitOwnerCheck = function () { return Promise.resolve(true); };
 
-  /* 상품 원가 저장만 받아 주는 최소 sb (실제 DB 아님 — 저장 성공 응답만 흉내) */
-  var realSb = sb;
-  sb = {
-    auth: realSb ? realSb.auth : null,
-    rpc: function () { return Promise.resolve({ data: true, error: null }); },
-    from: function (table) {
-      if (table !== 'products') return realSb.from(table);
-      return {
-        update: function (row) {
-          return {
-            eq: function (col, id) {
-              return {
-                select: function () {
-                  /* 캐시된 상품 행도 같이 고쳐 화면이 바로 반영되게 */
-                  var cached = (state.data.products && state.data.products.rows) || [];
-                  var p = cached.find(function (x) { return String(x.id) === String(id); });
-                  if (p) p.cost = row.cost;
-                  ctx.products.forEach(function (x) { if (String(x.id) === String(id)) x.cost = row.cost; });
-                  return Promise.resolve({ data: [{ id: Number(id), cost: row.cost }], error: null });
-                },
-              };
-            },
-          };
-        },
-      };
-    },
-  };
+  /* 상품 원가 저장만 받아 주는 최소 sb (실제 DB 아님 — 저장 성공 응답만 흉내)
+     app.js 가 부팅하며 sb 를 새로 만드므로, 부팅 뒤에 다시 씌운다 */
+  function patchSb() {
+    if (!sb || sb.__preview) return;
+    var realSb = sb;
+    sb = {
+      __preview: true,
+      auth: realSb.auth,
+      rpc: function () { return Promise.resolve({ data: true, error: null }); },
+      from: function (table) {
+        if (table !== 'products') return realSb.from(table);
+        return {
+          update: function (row) {
+            return {
+              eq: function (col, id) {
+                return {
+                  select: function () {
+                    var cached = (state.data.products && state.data.products.rows) || [];
+                    var p = cached.find(function (x) { return String(x.id) === String(id); });
+                    if (p) p.cost = row.cost;
+                    ctx.products.forEach(function (x) { if (String(x.id) === String(id)) x.cost = row.cost; });
+                    return Promise.resolve({ data: [{ id: Number(id), cost: row.cost }], error: null });
+                  },
+                };
+              },
+            };
+          },
+        };
+      },
+    };
+  }
 
   /* 설정: 카드값 1,200,000 수동 (실제 화면과 같은 값으로 맞춤) */
   profitSaveSettings({ cardManual: 1200000 });
 
   function boot() {
+    patchSb();
     PROFIT_GATE.owner = true;
     PROFIT_GATE.checked = true;
     profitApplyOwnerUI(true);
@@ -61,6 +66,7 @@
 
   function paint() {
     try {
+      patchSb();
       /* 앱 화면 강제 (세션이 없는 미리보기라 로그인 화면이 덮어쓴다) */
       document.getElementById('boot').hidden = true;
       document.getElementById('login-view').hidden = true;
