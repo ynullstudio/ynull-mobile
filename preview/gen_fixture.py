@@ -43,13 +43,35 @@ SLIPS = [
 ]
 
 products, items = [], []
+weight_slips = [s for s in SLIPS if s[2] > 0]
+total_pos = sum(s[2] for s in weight_slips)
+
+
+def alloc_all(value):
+    """slip 금액 비중으로 나누고 마지막 조각에서 나머지를 맞춤 (합계 보존)"""
+    out, acc = [], 0
+    for k, (_sid, _d, t, _v, _p) in enumerate(weight_slips):
+        if k == len(weight_slips) - 1:
+            out.append(value - acc)
+        else:
+            x = int(round(value * t / total_pos))
+            out.append(x)
+            acc += x
+    return out
+
+
 for i, (code, name, cost, qty, amount, color, size) in enumerate(GROUPS):
     pid = 501 + i
     # 하네스 변형 B: 110 브이넥 슬림 긴팔 원가를 0으로 두고 「원가 미입력」 화면을 본다
     products.append({"id": pid, "code": code, "name": name, "color": color, "size": size,
                      "cost": cost, "price": 0, "stock": 0})
-    items.append({"slip_id": 300, "product_id": pid, "code": code, "name": name, "color": color,
-                  "size": size, "qty": qty, "price": (round(amount / qty) if qty else 0), "amount": amount})
+    qs, amts = alloc_all(qty), alloc_all(amount)
+    for k, (sid, _d, t, _v, _p) in enumerate(weight_slips):
+        q, a = qs[k], amts[k]
+        if q == 0 and a == 0:
+            continue
+        items.append({"slip_id": sid, "product_id": pid, "code": code, "name": name, "color": color,
+                      "size": size, "qty": q, "price": (round(a / q) if q else 0), "amount": a})
 
 slips = [{"id": sid, "date": d, "time": "12:00:00", "partner_id": p, "kind": "판매", "memo": "",
           "total": t, "vat": v, "payment": 0, "discount": 0} for sid, d, t, v, p in SLIPS]
