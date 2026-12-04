@@ -39,10 +39,13 @@
       var y = m ? Number(m[1]) : 0;
       var again = function () {
         w.eval("state.bankAccess = true; state.docsSegment = 'bank'; switchTab('docs');");
+      };
+      var jump = function () {
         if (y) w.eval('document.scrollingElement.scrollTop = ' + y);
       };
       setTimeout(again, 900);
-      setTimeout(again, 1800);
+      setTimeout(jump, 1600);
+      setTimeout(jump, 2600);
     }
   }
   frame.addEventListener('load', function () { setTimeout(wire, 400); });
