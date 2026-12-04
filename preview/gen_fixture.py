@@ -68,6 +68,11 @@ for i, (code, name, cost, qty, amount, color, size) in enumerate(GROUPS):
     qs, amts = alloc_all(qty), alloc_all(amount)
     for k, (sid, _d, t, _v, _p) in enumerate(weight_slips):
         q, a = qs[k], amts[k]
+        # 수량이 적은 품목은 쪼개지 않고 가장 큰 전표(287)에 몰아 준다 — 화면 건수 왜곡 방지
+        if abs(qty) < 20:
+            if k != 0:
+                continue
+            q, a = qty, amount
         if q == 0 and a == 0:
             continue
         items.append({"slip_id": sid, "product_id": pid, "code": code, "name": name, "color": color,
