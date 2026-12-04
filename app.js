@@ -712,7 +712,7 @@ function moveCard(mv) {
 
 function segHTML(kind) {
   const active = kind === 'products' ? state.productsSegment : state.docsSegment;
-  const opts = kind === 'products' ? [['list', '상품'], ['moves', '입출고']] : [['slips', '전표'], ['partners', '거래처'], ['recv', '미수'], ['bank', '입출금']];
+  const opts = kind === 'products' ? [['list', '상품'], ['moves', '입출고']] : [['slips', '전표'], ['partners', '거래처'], ['recv', '미수']].concat(state.bankAccess === true || state.bankAccess === 'missing' ? [['bank', '입출금']] : []);
   return `<div class="seg" data-seg="${kind}">${opts.map(([v, l]) =>
     `<button type="button" data-seg-value="${v}" class="${active === v ? 'is-active' : ''}">${l}</button>`).join('')}</div>`;
 }
@@ -3462,6 +3462,7 @@ function handleSharedAction(e) {
   if ((el = act('[data-push-slip]'))) { openSlip(el.dataset.pushSlip); return true; }
   if ((el = act('[data-new-slip-for]'))) { openNewSlip({ partnerId: el.dataset.newSlipFor }); return true; }
   if ((el = act('[data-bank-paste]'))) { openBankPaste(); return true; } // bank.js
+  if ((el = act('[data-bank-sql]'))) { bankCopySql(); return true; } // bank.js
 
   const step = e.target.closest('[data-step]');
   if (step) {
@@ -3620,8 +3621,16 @@ function showApp(session) {
   document.getElementById('boot').hidden = true;
   document.getElementById('login-view').hidden = true;
   document.getElementById('app-view').hidden = false;
-  // bank.js: …/#bank 로 열면 입출금 붙여넣기 (그 외에는 요약)
-  if (!(typeof bankHandleHash === 'function' && bankHandleHash())) switchTab('home');
+  // bank.js: 입출금(대표만) 볼 수 있는지 확인한 뒤, …/#bank 로 열면 입출금 붙여넣기 (그 외에는 요약)
+  const wantBank = String(location.hash || '').startsWith('#bank');
+  if (!wantBank) switchTab('home');
+  if (typeof bankCheckAccess === 'function') {
+    bankCheckAccess(true).then((v) => {
+      if (wantBank && v === true) bankHandleHash();
+      else if (wantBank) switchTab('home');
+      else if (state.tab === 'docs') switchTab('docs');
+    });
+  }
 }
 
 function bindLogin() {

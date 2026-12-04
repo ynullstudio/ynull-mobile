@@ -1341,3 +1341,6 @@ details.more[open] > summary::after { content: "▴"; }
 .bank-owner-amt { font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; }
 .bank-owner-amt.neg { color: var(--danger); }
 .bank-owner-sub { font-size: 12.5px; color: var(--muted); }
+.bank-sums { display: grid; gap: 10px; margin: 4px 0 6px; }
+.bank-sums .bank-owner { margin: 0; cursor: default; }
+@media (min-width: 900px) { .bank-sums { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
