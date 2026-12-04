@@ -418,9 +418,10 @@ async function profitLoad(force) {
     settle(data('products', force)),
     settle(data('partners', force)),
   ]);
-  /* 이름 연결 규칙 — 테이블이 아직 없으면 빈 목록으로 계속 진행 */
-  const aRes = await settle(sb.from('profit_aliases').select('alias_key,kind,product_id,label'));
-  const aliases = aRes.ok ? aRes.value : [];
+  /* 이름 연결 규칙 — 기존 `settings` 표의 한 행(JSON)에서 읽습니다 */
+  const aRes = await settle(sb.from('settings').select('key,value').eq('key', PROFIT_ALIAS_SETTING).limit(1));
+  const aliasRow = aRes.ok && aRes.value && aRes.value[0] ? aRes.value[0] : null;
+  const aliases = profitAliasRowsFromJson(aliasRow ? aliasRow.value : '');
   profitSetAliases(aliases);
   return {
     slips: sRes.ok ? sRes.value : [],
@@ -436,7 +437,9 @@ async function profitLoad(force) {
    2026-12-05 대표님: 「이름 연결 하나 추가해 놓고 하면 내가 원가 0원으로 만들 수 있는 거잖아」
    전표 품명(색·사이즈 제거) 을 한 번 등록하면 그 이름은 앞으로 항상 그 규칙으로 계산합니다.
    우선순위: ① 이름 연결 → ② 상품 category/cost → ③ 자동 유추.
-   저장은 DB(`profit_aliases`) — 다른 기기에서도 유지. 테이블이 없으면 SQL 1회 실행 필요. */
+   저장은 앱이 이미 쓰는 `settings` 표의 `profit_aliases` 한 행(JSON) — 스키마 변경 없음.
+   2026-12-05: 새 표(DDL)를 만들지 않고 기존 저장소를 쓰도록 바꿈. */
+const PROFIT_ALIAS_SETTING = 'profit_aliases';
 let PROFIT_ALIAS_MAP = new Map();
 
 function profitAliasKeyOf(name) {
@@ -451,6 +454,26 @@ function profitSetAliases(rows) {
   });
   PROFIT_ALIAS_MAP = map;
   return map;
+}
+
+function profitAliasRowsFromJson(raw) {
+  try {
+    const obj = JSON.parse(raw || '{}') || {};
+    return Object.keys(obj).map((k) => ({
+      alias_key: k,
+      kind: obj[k] && obj[k].kind === 'product' ? 'product' : 'zero',
+      product_id: obj[k] ? obj[k].product_id : null,
+      label: (obj[k] && obj[k].label) || '',
+    }));
+  } catch (err) {
+    return [];
+  }
+}
+
+function profitAliasJson(map) {
+  const out = {};
+  (map || new Map()).forEach((v, k) => { out[k] = { kind: v.kind, product_id: v.product_id || null, label: v.label || '' }; });
+  return JSON.stringify(out);
 }
 
 function profitAliasOf(item) {
@@ -1749,29 +1772,26 @@ const PROFIT_COST_FIX = { month: null, targets: [], picks: {}, draft: {}, picked
 
 async function profitWriteAlias(key, row) {
   try {
-    const payload = {
-      alias_key: key,
-      kind: row.kind === 'product' ? 'product' : 'zero',
-      product_id: row.kind === 'product' ? row.product_id : null,
-      label: row.label || '',
-      updated_at: new Date().toISOString(),
-    };
-    const { error } = await sb.from('profit_aliases').upsert(payload, { onConflict: 'alias_key' });
+    const next = new Map(PROFIT_ALIAS_MAP);
+    next.set(key, { kind: row.kind === 'product' ? 'product' : 'zero', product_id: row.kind === 'product' ? row.product_id : null, label: row.label || '' });
+    const { error } = await sb.from('settings').upsert({ key: PROFIT_ALIAS_SETTING, value: profitAliasJson(next) }, { onConflict: 'key' });
     if (error) throw error;
-    PROFIT_ALIAS_MAP.set(key, { kind: payload.kind, product_id: payload.product_id, label: payload.label });
+    PROFIT_ALIAS_MAP = next;
     closeSheet();
-    toast(payload.kind === 'zero' ? '이 이름을 「원가 0」으로 연결했습니다' : `이 이름을 ${row.label || '상품'}에 연결했습니다`);
+    toast(row.kind === 'zero' ? '이 이름을 「원가 0」으로 연결했습니다' : `이 이름을 ${row.label || '상품'}에 연결했습니다`);
     if (state.tab === 'profit') renderProfit(true);
   } catch (err) {
-    toast(`이름 연결을 저장하지 못했습니다 (${(err && err.message) || err}) — profit_aliases SQL 1회 실행이 필요할 수 있습니다`, true);
+    toast(`이름 연결을 저장하지 못했습니다 (${(err && err.message) || err})`, true);
   }
 }
 
 async function profitClearAlias(key) {
   try {
-    const { error } = await sb.from('profit_aliases').delete().eq('alias_key', key);
+    const next = new Map(PROFIT_ALIAS_MAP);
+    next.delete(key);
+    const { error } = await sb.from('settings').upsert({ key: PROFIT_ALIAS_SETTING, value: profitAliasJson(next) }, { onConflict: 'key' });
     if (error) throw error;
-    PROFIT_ALIAS_MAP.delete(key);
+    PROFIT_ALIAS_MAP = next;
     closeSheet();
     toast('이름 연결을 해제했습니다 — 원가 미입력으로 돌아갑니다');
     if (state.tab === 'profit') renderProfit(true);
