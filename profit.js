@@ -1300,6 +1300,7 @@ function profitHandleInput(e) {
 /* ── 요약 카드 ─────────────────────────────────────────────── */
 async function profitHomeCard(force) {
   if (state.tab !== 'home') return;
+  if (!(await profitOwnerCheck(force))) return; // 대표 계정 전용
   const view = document.getElementById('view');
   if (!view || !view.querySelector('.tiles')) return;
   let ctx;
@@ -1333,12 +1334,67 @@ async function profitHomeCard(force) {
 TAB_META.profit = { title: '이번 달 수익', sub: '매출 → 원가 → 공동 지출 → 65:35 → 실수령' };
 RENDERERS.profit = renderProfit;
 
+/* ── 대표 계정 전용 잠금 ──────────────────────────────────────
+   수익 탭과 요약의 「대표님 실수령」 카드는 ypos_bank_owner() 가 참인 계정에만
+   보입니다. 대표 판별은 bank.js 의 bankCheckAccess() 를 그대로 씁니다.
+   · 확인 전이거나 false → 탭 버튼 숨김 · 카드 미렌더 · 탭 진입 차단(요약으로)
+   · DB 함수가 아직 없거나(missing) 오류면 false 와 같이 숨김
+   · 계정이 바뀌면(session user id 변경) 다시 확인합니다. */
+const PROFIT_GATE = { owner: false, checked: false, uid: null };
+
+function profitApplyOwnerUI(owner) {
+  document.querySelectorAll('[data-tab="profit"]').forEach((btn) => { btn.hidden = !owner; });
+  if (!owner && state.tab === 'profit') switchTab('home');
+}
+
+async function profitOwnerCheck(force) {
+  const uid = (state.session && state.session.user && state.session.user.id) || null;
+  if (!force && PROFIT_GATE.checked && PROFIT_GATE.uid === uid) return PROFIT_GATE.owner;
+  let owner = false;
+  try {
+    if (typeof bankCheckAccess === 'function') {
+      owner = (await bankCheckAccess(true)) === true;
+    } else if (typeof sb !== 'undefined' && sb && typeof sb.rpc === 'function') {
+      const { data } = await sb.rpc('ypos_bank_owner');
+      owner = data === true;
+    }
+  } catch (err) {
+    owner = false;
+  }
+  PROFIT_GATE.owner = owner;
+  PROFIT_GATE.checked = true;
+  PROFIT_GATE.uid = uid;
+  profitApplyOwnerUI(owner);
+  return owner;
+}
+
+/* 처음에는 숨김(index.html 에도 hidden) — owner 확인이 끝나면 버튼이 나타납니다 */
+profitApplyOwnerUI(false);
+
+const profitPrevSwitchTab = switchTab;
+switchTab = function profitSwitchTabGuard(tab, force) {
+  if (tab !== 'profit' || PROFIT_GATE.owner) return profitPrevSwitchTab(tab, force);
+  if (!PROFIT_GATE.checked) {
+    return profitOwnerCheck().then((owner) => profitPrevSwitchTab(owner ? 'profit' : 'home', force));
+  }
+  return profitPrevSwitchTab('home', force);
+};
+
 const profitPrevHome = RENDERERS.home;
 RENDERERS.home = function profitHomeWrap(force) {
   return Promise.resolve(profitPrevHome(force)).then(() => {
     profitHomeCard(force).catch(() => {});
   });
 };
+
+/* 로그아웃하면 다시 잠급니다(다음 로그인 계정으로 재확인) */
+function profitGateReset() {
+  PROFIT_GATE.owner = false;
+  PROFIT_GATE.checked = false;
+  PROFIT_GATE.uid = null;
+  profitApplyOwnerUI(false);
+}
+document.getElementById('logout-btn')?.addEventListener('click', profitGateReset);
 
 document.getElementById('view')?.addEventListener('click', (e) => {
   profitHandleClick(e).catch(() => {});

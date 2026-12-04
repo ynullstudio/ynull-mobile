@@ -17,7 +17,7 @@
 <link rel="icon" href="icons/favicon.svg" type="image/svg+xml" />
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
-<link rel="stylesheet" href="styles.css?v=13" />
+<link rel="stylesheet" href="styles.css?v=14" />
 </head>
 <body>
 
@@ -74,7 +74,7 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.25 12l8.954-8.955a1.126 1.126 0 0 1 1.591 0L21.75 12M4.5 9.75v10.125c0 .621.504 1.125 1.125 1.125H9.75v-4.875c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125V21h4.125c.621 0 1.125-.504 1.125-1.125V9.75" /></svg>
         <span>요약</span>
       </button>
-      <button class="side-link" type="button" data-tab="profit">
+      <button class="side-link" type="button" data-tab="profit" hidden>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="M7 15l4-5 3 3 5-6"/></svg>
         <span>이번 달 수익</span>
       </button>
@@ -133,7 +133,7 @@
       </svg>
       <span>요약</span>
     </button>
-    <button class="tab" type="button" data-tab="profit" role="tab" aria-selected="false">
+    <button class="tab" type="button" data-tab="profit" role="tab" aria-selected="false" hidden>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M3 3v18h18"/><path d="M7 15l4-5 3 3 5-6"/>
       </svg>
@@ -178,8 +178,8 @@
 <div id="toast" class="toast" hidden role="status" aria-live="polite"></div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="app.js?v=10"></script>
-<script src="profit.js?v=13"></script>
-<script src="bank.js?v=13"></script>
+<script src="app.js?v=14"></script>
+<script src="profit.js?v=14"></script>
+<script src="bank.js?v=14"></script>
 </body>
 </html>
