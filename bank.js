@@ -326,6 +326,40 @@ async function bankEnsureOwner(partners, ownerName) {
   return row;
 }
 
+/* ── 경비(리스·카드값·세금 등) ────────────────────────────────
+   거래처가 아닌 고정 지출은 kind='경비' 거래처(경비-리스, 경비-카드대금 …)에 모은다. 출금 = payment − */
+const EXPENSE_KIND = '경비';
+const isExpensePartner = (p) => Boolean(p && p.kind === EXPENSE_KIND);
+const isSpecialPartner = (p) => isOwnerPartner(p) || isExpensePartner(p);
+const EXPENSE_RULES = [
+  ['리스', /캐피탈|리스|우리캐|현대캐|롯데캐|하나캐|kb캐|bnk캐/i],
+  ['카드대금', /카드출금|카드대금|카드결제|국민카드|kb카드|신한카드|삼성카드|현대카드|롯데카드|하나카드|비씨카드|bc카드|우리카드|농협카드/i],
+  ['세금', /국세|지방세|지방소득세|소득세|부가세|부가가치세|원천세|세무서|재산세|자동차세|[가-힣]+(시|군|구)\(/],
+  ['4대보험', /건강보험|국민건강|국민연금|연금공단|고용보험|산재보험|근로복지/],
+  ['공과금·통신', /한전|한국전력|전기요금|도시가스|가스요금|수도요금|통신|kt\b|skt|sk텔레콤|lg유플|lgu\+/i],
+];
+const EXPENSE_CATS = EXPENSE_RULES.map((r) => r[0]).concat(['기타경비']);
+
+function bankExpenseCat(tx) {
+  if (tx.kind !== '출금') return '';
+  const hay = `${tx.name || ''} ${tx.memo || ''}`;
+  const hit = EXPENSE_RULES.find(([, re]) => re.test(hay));
+  return hit ? hit[0] : '';
+}
+
+async function bankEnsureExpense(partners, cat) {
+  const name = `경비-${cat}`;
+  const have = partners.find((p) => p.name === name);
+  if (have) return have;
+  const { data: row, error } = await sb.from('partners').insert({
+    name, kind: EXPENSE_KIND, vat: 0, opening: 0, memo: `은행 출금 중 ${cat} (거래처 미수와 따로 모음)`,
+  }).select('id,name,kind,vat,opening').single();
+  if (error) throw error;
+  partners.push(row);
+  forget('partners');
+  return row;
+}
+
 /* ── 거래처 찾기 ───────────────────────────────────────────── */
 function bankFits(tx, p) {
   return tx.kind === '입금' ? !isBuyer(p) : isBuyer(p);
@@ -334,7 +368,7 @@ function bankFits(tx, p) {
 function bankMatchPartner(tx, partnersAll, aliases) {
   const n = bankNorm(tx.name);
   if (!n) return null;
-  const partners = partnersAll.filter((p) => !isOwnerPartner(p));
+  const partners = partnersAll.filter((p) => !isSpecialPartner(p));
   if (aliases[n]) {
     const p = partners.find((x) => String(x.id) === String(aliases[n]));
     if (p) return p;
@@ -362,6 +396,7 @@ function bankSlipPayment(tx, partner) {
 async function bankSaveTx(tx, partner) {
   const word = tx.kind === '입금' ? '입금' : '출금';
   const head = isOwnerPartner(partner) ? (tx.kind === '입금' ? '대표자 입금(내 돈 넣음)' : '대표자 출금(내 돈 뺌)')
+    : isExpensePartner(partner) ? partner.name
     : tx.cash && bankNorm(partner.name) !== bankNorm(tx.name) ? '현금지급(통장에서 찾아서)' : `은행${word}`;
   const memo = [head, tx.name, tx.memo].filter(nonEmpty).join(' · ');
   const { data: slip, error } = await sb.from('slips').insert({
@@ -411,6 +446,22 @@ async function renderBank(view, force) {
   const partners = byId(ptRes.ok ? ptRes.value : []);
   const recent = recentRes.ok ? recentRes.value : [];
   const owner = (ptRes.ok ? ptRes.value : []).find(isOwnerPartner);
+  const exps = (ptRes.ok ? ptRes.value : []).filter(isExpensePartner);
+  let expHTML = '';
+  if (exps.length) {
+    try {
+      const [from] = monthRange(0);
+      const { data: es } = await sb.from('slips').select('partner_id,payment').in('partner_id', exps.map((p) => p.id)).gte('date', from);
+      const sum = new Map();
+      (es || []).forEach((x) => sum.set(x.partner_id, (sum.get(x.partner_id) || 0) - (num(x.payment) || 0)));
+      const total = Array.from(sum.values()).reduce((a, b) => a + b, 0);
+      expHTML = `<div class="card bank-owner">
+        <span class="bank-owner-label">이번 달 경비 (통장 출금)</span>
+        <span class="bank-owner-amt">${won(total)}</span>
+        <span class="bank-owner-sub">${exps.map((p) => `${esc(p.name.replace(/^경비-/, ''))} ${won(sum.get(p.id) || 0)}`).join(' · ')}</span>
+      </div>`;
+    } catch (e) { /* 생략 */ }
+  }
   let ownerHTML = '';
   if (owner) {
     try {
@@ -436,8 +487,9 @@ async function renderBank(view, force) {
     </div>
     <p class="note" style="text-align:left">국민 스타뱅킹 입금 알림을 길게 눌러 복사한 뒤 [알림 붙여넣기]를 누르면 입금자 이름으로 거래처를 찾아 입금 전표로 기록해요.
       일주일에 한 번 거래내역 엑셀을 올리면 빠진 건만 채워요(이미 기록한 건 자동으로 건너뜀).
-      '대표자입금'이나 대표 이름으로 오간 돈은 거래처 미수와 섞지 않고 '대표자'에 따로 모아요.</p>
+      '대표자입금'이나 대표 이름으로 오간 돈은 '대표자'에, 리스·카드값·세금 같은 출금은 '경비'에 따로 모아요(거래처 미수와 안 섞임).</p>
     ${ownerHTML}
+    ${expHTML}
     <h3 class="sheet-section-title">은행에서 기록한 입출금</h3>
     <div class="list">${recent.length ? recent.map((s) => bankSlipCard(s, partners)).join('') : emptyHTML('아직 기록한 입출금이 없습니다', '알림을 붙여넣거나 거래내역 엑셀을 올려 보세요')}</div>`;
   const input = view.querySelector('[data-bank-file]');
@@ -448,7 +500,7 @@ function bankSlipCard(s, partners) {
   const tx = bankTxFromSrc(s.src) || {};
   const p = partners.get(s.partner_id);
   const pay = num(s.payment) || 0;
-  const word = isOwnerPartner(p) ? (pay < 0 ? '대표 뺌' : '대표 넣음')
+  const word = isOwnerPartner(p) ? (pay < 0 ? '대표 뺌' : '대표 넣음') : isExpensePartner(p) ? '경비'
     : s.kind === '매입' ? (pay < 0 ? '환불받음' : '지급') : (pay < 0 ? '환불' : '입금');
   return `<button type="button" class="item-card" data-open-slip="${s.id}">
     <span class="thumb">${initials(p ? p.name : '?')}</span>
@@ -512,7 +564,7 @@ async function bankOpenReview(txsIn, source) {
   const [ptRes, aliases, ownerName] = await Promise.all([settle(data('partners')), bankAliases(), bankOwnerName()]);
   if (!ptRes.ok) { toast('거래처를 읽지 못했습니다', true); return; }
   const partners = ptRes.value.slice().sort((a, b) => String(a.name).localeCompare(String(b.name), 'ko'));
-  const normalPartners = partners.filter((p) => !isOwnerPartner(p));
+  const normalPartners = partners.filter((p) => !isSpecialPartner(p));
   const minDate = txsIn.reduce((m, t) => (t.date < m ? t.date : m), txsIn[0].date);
   let existing = [];
   try { existing = await bankExisting(minDate); } catch (e) { toast('기존 전표를 읽지 못했어요. 중복 확인 없이 진행합니다', true); }
@@ -531,13 +583,15 @@ async function bankOpenReview(txsIn, source) {
     let viaOwner = false;
     // 대표 이름으로 뺐어도 메모에 생산처가 적혀 있으면 그 생산처에 현금으로 준 돈
     if (isOwner && tx.kind === '출금' && nonEmpty(tx.memo)) {
-      const byMemo = bankMatchPartner({ kind: tx.kind, name: tx.memo }, partners, {});
+      const byMemo = bankMatchPartner({ kind: tx.kind, name: tx.memo }, partners.filter(isBuyer), {});
       if (byMemo) { partner = byMemo; isOwner = false; viaOwner = true; tx.cash = true; }
     }
     const maybe = !done && !isOwner && manual.find((s) => s.date === tx.date && Math.abs(num(s.payment) || 0) === tx.amount
       && (!partner || String(s.partner_id) === String(partner.id)));
     const hidden = !done && skipped.has(bankTxKey(tx));
-    const choice = isOwner ? 'owner' : (partner ? String(partner.id) : '');
+    const al = aliases[bankNorm(tx.name)];
+    const cat = !isOwner && !partner ? (al && String(al).startsWith('exp:') ? String(al).slice(4) : bankExpenseCat(tx)) : '';
+    const choice = isOwner ? 'owner' : partner ? String(partner.id) : cat ? `exp:${cat}` : '';
     return { i, tx, done, partner, viaOwner, auto: choice, maybe, hidden, choice, on: Boolean(choice) && !maybe && !hidden };
   });
   const todo = rows.filter((r) => !r.done && !r.hidden);
@@ -552,6 +606,7 @@ async function bankOpenReview(txsIn, source) {
     return `<option value=""${r.choice === '' ? ' selected' : ''}>— 거래처 선택 —</option>
       <option value="owner"${r.choice === 'owner' ? ' selected' : ''}>대표자 (${r.tx.kind === '입금' ? '내 돈 넣음' : '내 돈 뺌'})</option>
       <option value="skip"${r.choice === 'skip' ? ' selected' : ''}>개인·기타 (기록 안 함, 다음부터 숨김)</option>
+      ${r.tx.kind === '출금' ? `<optgroup label="경비">${EXPENSE_CATS.map((c) => `<option value="exp:${c}"${r.choice === `exp:${c}` ? ' selected' : ''}>경비 · ${c}</option>`).join('')}</optgroup>` : ''}
       ${fit.length ? `<optgroup label="${r.tx.kind === '입금' ? '판매처' : '매입처'}">${fit.map(opt).join('')}</optgroup>` : ''}
       ${other.length ? `<optgroup label="${r.tx.kind === '입금' ? '매입처' : '판매처'}">${other.map(opt).join('')}</optgroup>` : ''}`;
   };
@@ -627,8 +682,17 @@ async function bankOpenReview(txsIn, source) {
             return formErrorShow(form, `대표자 칸을 만들지 못했어요: ${err.message || err}`);
           }
         }
+        const expP = {};
+        try {
+          for (const r of pick) {
+            if (r.choice.startsWith('exp:') && !expP[r.choice]) expP[r.choice] = await bankEnsureExpense(partners, r.choice.slice(4));
+          }
+        } catch (err) {
+          btn.disabled = false; paintBtn();
+          return formErrorShow(form, `경비 칸을 만들지 못했어요: ${err.message || err}`);
+        }
         for (const r of pick) {
-          const partner = r.choice === 'owner' ? ownerP : partners.find((p) => String(p.id) === r.choice);
+          const partner = r.choice === 'owner' ? ownerP : r.choice.startsWith('exp:') ? expP[r.choice] : partners.find((p) => String(p.id) === r.choice);
           try {
             // 저장 직전에 한 번 더: 다른 기기에서 방금 넣었으면 건너뜀
             const { data: dup } = await sb.from('slips').select('id,src').eq('date', r.tx.date).like('src', `${BANK_SRC}%`);
@@ -676,5 +740,5 @@ function bankHandleHash() {
 
 /* node 테스트용 */
 if (typeof module !== 'undefined') {
-  module.exports = { bankIsOwnerName, bankParseText, bankParseAlert, bankParseRows, bankParseWhen, bankSameTx, bankSrcOf, bankTxFromSrc, bankMatchPartner, bankNorm, bankSlipPayment };
+  module.exports = { bankExpenseCat, bankIsOwnerName, bankParseText, bankParseAlert, bankParseRows, bankParseWhen, bankSameTx, bankSrcOf, bankTxFromSrc, bankMatchPartner, bankNorm, bankSlipPayment };
 }
