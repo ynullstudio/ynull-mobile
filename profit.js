@@ -330,7 +330,8 @@ function profitCalc(month, ctx) {
   sales.forEach((slip) => {
     const back = kindOf(slip) === '반품';
     const sign = back ? -1 : 1;
-    const total = sign * Math.abs(Number(slip.total) || 0);
+    /* 판매 전표의 반품 줄은 음수 금액 그대로, kind='반품' 전표는 음수로 정규화 */
+    const total = back ? -Math.abs(Number(slip.total) || 0) : Number(slip.total) || 0;
     supply += total;
 
     const its = itemsBySlip.get(slip.id) || [];
