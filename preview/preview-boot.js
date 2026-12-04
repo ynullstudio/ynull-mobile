@@ -55,22 +55,38 @@
     PROFIT_GATE.owner = true;
     PROFIT_GATE.checked = true;
     profitApplyOwnerUI(true);
-    try { showApp({ user: { email: 'preview@ynull.local' } }); } catch (e) {}
-
-    if (screen === 'profit') {
-      switchTab('profit');
-    } else {
-      state.bankAccess = true;
-      state.docsSegment = 'bank';
-      switchTab('docs');
-      if (screen === 'bank' || screen === 'miss') {
-        BANK_PROFIT_VIEW.month = params.get('month') || '2026-11';
-        BANK_PROFIT_VIEW.step = Number(params.get('step') || 1);
-        renderBank(document.getElementById('view'), false);
-      }
-    }
-    var y = Number(params.get('y') || 0);
-    if (y) setTimeout(function () { document.scrollingElement.scrollTop = y; }, 700);
+    try { showApp({ user: { email: 'preview@ynull.local' } }); } catch (e) { document.title = 'ERR showApp: ' + e.message; }
+    setTimeout(paint, 500);
   }
-  setTimeout(boot, 300);
+
+  function paint() {
+    try {
+      if (screen === 'profit') {
+        switchTab('profit');
+      } else {
+        state.bankAccess = true;
+        state.docsSegment = 'bank';
+        switchTab('docs');
+        if (screen === 'bank' || screen === 'miss') {
+          var month = params.get('month');
+          if (month) {
+            setTimeout(function () {
+              try {
+                BANK_PROFIT_VIEW.month = month;
+                BANK_PROFIT_VIEW.step = Number(params.get('step') || 1);
+                renderBank(document.getElementById('view'), false);
+              } catch (e) { document.title = 'ERR drill: ' + (e && e.message); }
+            }, 600);
+          }
+        }
+      }
+      var y = Number(params.get('y') || 0);
+      if (y) setTimeout(function () { document.scrollingElement.scrollTop = y; }, 500);
+    } catch (e) {
+      document.title = 'ERR paint: ' + (e && e.message);
+    }
+  }
+
+  setTimeout(boot, 1200);
+  setTimeout(paint, 2600);
 })();
