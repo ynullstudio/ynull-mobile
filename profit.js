@@ -1208,7 +1208,7 @@ function profitCostCard(calc) {
     warn.push(`품목이 없는 판매 전표 ${n0(calc.noItemCount)}건(${profitShort(calc.noItemAmount)})은 원가를 잡을 수 없습니다.`);
   }
   if (calc.missItems) {
-    warn.push(`원가 미입력 품목 ${n0(calc.missItems)}건(${profitShort(calc.missAmount)})은 원가 0으로 계산됩니다.`);
+    warn.push(`원가 미입력 ${n0(calc.costTargets.length)}건(전표 줄 ${n0(calc.missItems)}줄 · ${profitShort(calc.missAmount)})은 원가 0으로 계산됩니다.`);
   }
   if (missing) {
     warn.push('그만큼 마진·실수령이 실제보다 크게 보입니다.');
@@ -1220,7 +1220,7 @@ function profitCostCard(calc) {
     <div class="stat-row"><span class="k">원가율 (원가 ÷ 매출)</span><span class="v">${profitPctText(rate.costAmount)}</span></div>
     <div class="stat-row"><span class="k">원가 반영 매출</span><span class="v">${profitPctText(coverage)} <i class="pnl-mini">${profitShort(calc.supply - missing)} / ${profitShort(calc.supply)}</i></span></div>
     <div class="stat-row"><span class="k">원가 반영 수량</span><span class="v">${n0(calc.costedQty)} / ${n0(calc.saleQty)}장 (${profitPctText(rate.cost)})</span></div>
-    <div class="stat-row"><span class="k">원가 미입력</span><span class="v${calc.missItems ? ' pnl-warn-text' : ''}">${n0(calc.missItems)}건 · ${profitAmount(calc.missAmount)}</span></div>
+    <div class="stat-row"><span class="k">원가 미입력</span><span class="v${calc.missItems ? ' pnl-warn-text' : ''}">${n0(calc.costTargets.length)}건 · ${profitAmount(calc.missAmount)}</span></div>
     <div class="stat-row"><span class="k">품목 없는 전표</span><span class="v${calc.noItemCount ? ' pnl-warn-text' : ''}">${n0(calc.noItemCount)}건 · ${profitAmount(calc.noItemAmount)}</span></div>
     ${warn.length ? `<div class="pnl-warn">${warn.map((t) => `<p>${esc(t)}</p>`).join('')}</div>` : ''}
     ${calc.negativeSlips.length ? `<div class="pnl-warn is-danger">
