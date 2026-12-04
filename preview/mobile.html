@@ -32,11 +32,12 @@
     w.bankRows = function () { return Promise.resolve(fx.bankTx); };
     w.bankCheckAccess = function () { return Promise.resolve(true); };
     w.showApp({ user: { email: 'preview@ynull.studio' } });
-    w.bankHandleHash();   // 입출금 탭으로 (state.docsSegment = 'bank')
-    w.closeSheet();       // #bank 가 여는 붙여넣기 시트는 닫기
+    w.location.hash = '#bank';  // 입출금 탭 (docsSegment = 'bank')
+    w.bankHandleHash();
+    w.closeSheet();             // #bank 가 여는 붙여넣기 시트는 닫기
     if (!wired) {
       wired = true;
-      setTimeout(function () { w.bankHandleHash(); w.closeSheet(); }, 900);
+      setTimeout(function () { w.location.hash = '#bank'; w.bankHandleHash(); w.closeSheet(); }, 900);
     }
   }
   frame.addEventListener('load', function () { setTimeout(wire, 400); });
