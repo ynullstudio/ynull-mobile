@@ -598,12 +598,12 @@ function bankProfitCardHtml(calc, kind) {
 function bankProfitLine(label, value, opts) {
   const o = opts || {};
   const amount = o.minus ? -Math.abs(Number(value) || 0) : (Number(value) || 0);
-  return `<div class="bpd-row${o.minus ? ' is-minus' : ''}${o.key ? ' is-key' : ''}${amount < 0 && !o.minus ? ' is-neg' : ''}">
+  return `<div class="bpd-row${o.minus ? ' is-minus' : ''}${o.key ? ' is-key' : ''}${o.compact ? ' is-compact' : ''}${amount < 0 && !o.minus ? ' is-neg' : ''}">
     <div class="bpd-line">
       <span class="bpd-label">${esc(label)}</span>
       <span class="bpd-value"><b class="bpd-amt">${profitAmount(amount)}</b>${o.action || ''}</span>
     </div>
-    ${o.sub ? `<p class="bpd-sub">${o.sub}</p>` : ''}
+    ${o.sub && !o.compact ? `<p class="bpd-sub">${o.sub}</p>` : ''}
   </div>`;
 }
 
@@ -614,6 +614,7 @@ function bankProfitDrillHtml(calc, step) {
   const sharedNote = calc.sharedItems.map((it) => `${esc(it.label)} ${won(it.supply)}`).join(' · ')
     + (calc.sharedVat ? ` · 매입세액 +${won(calc.sharedVat)}` : '');
   const cashOpen = step === 2;
+  const cp = cashOpen; // 2단계에서는 위 단계를 한 줄로 줄여 현금 흐름에 집중
   return `
   <div class="bpd-head">
     <button type="button" class="bpd-back" data-bank-profit-back aria-label="입출금으로 돌아가기">${profitIcon.left}</button>
@@ -625,11 +626,11 @@ function bankProfitDrillHtml(calc, step) {
     <button type="button" class="bpd-gear" data-bank-profit-settings aria-label="수익 설정">${profitIcon.gear}</button>
   </div>
   <div class="bpd-flow">
-    ${bankProfitLine('매출', calc.supply, { key: true })}
-    ${bankProfitLine('원가', calc.cost, { minus: true, sub: calc.settings.costPath === 'b' ? '매입 전표 역산' : '상품 원가 × 판매 수량' })}
-    ${bankProfitLine('공동지출', calc.shared, { minus: true, sub: sharedNote, action: '<button type="button" class="bpd-link" data-bank-profit-shared>수정</button>' })}
-    ${bankProfitLine('세금', calc.tax, { minus: true, sub: `전체 이익의 ${tRate}` })}
-    ${bankProfitLine('직원월급', calc.designer, { minus: true, sub: `디자이너 ${dRate} 몫` })}
+    ${bankProfitLine('매출', calc.supply, { key: true, compact: cp })}
+    ${bankProfitLine('원가', calc.cost, { minus: true, compact: cp, sub: calc.settings.costPath === 'b' ? '매입 전표 역산' : '상품 원가 × 판매 수량' })}
+    ${bankProfitLine('공동지출', calc.shared, { minus: true, compact: cp, sub: sharedNote, action: '<button type="button" class="bpd-link" data-bank-profit-shared>수정</button>' })}
+    ${bankProfitLine('세금', calc.tax, { minus: true, compact: cp, sub: `전체 이익의 ${tRate}` })}
+    ${bankProfitLine('직원월급', calc.designer, { minus: true, compact: cp, sub: `디자이너 ${dRate} 몫` })}
     <div class="bpd-vat">
       <div class="bpd-vat-line"><span>부가세 <i>참고</i></span><b>${won(calc.vat)}</b></div>
       <p>손익에서 빼지 않습니다 · 현금 유출 예상액</p>
