@@ -694,11 +694,26 @@ function profitCalc(month, ctx) {
           productCode: (product && product.code) || item.code || '',
           productName: (product && product.name) || item.name || '',
           itemIds: [],
+          candidate: null,
+          candidateCount: 0,
           qty: 0,
           amount: 0,
           lines: 0,
         };
         if (item.id !== undefined && item.id !== null) target.itemIds.push(item.id);
+        /* 자동 매칭 후보 — 미연결 줄에 미리 선택해 두어 한 번에 저장할 수 있게 */
+        if (!target.productId && !target.candidate && resolved.match) {
+          const cands = resolved.match.candidates || [];
+          target.candidateCount = cands.length;
+          if (cands.length) {
+            target.candidate = {
+              id: cands[0].id,
+              name: cands[0].name || item.name || '',
+              code: cands[0].code || item.code || '',
+              reason: resolved.match.reason || '',
+            };
+          }
+        }
         target.qty += qty;
         target.amount += amount;
         target.lines += 1;
@@ -936,6 +951,8 @@ function profitCalc(month, ctx) {
     rate: {
       margin: supply ? (margin / supply) * 100 : 0,
       cost: saleQty ? (costedQty / saleQty) * 100 : 0,
+      /* 원가율 = 원가 ÷ 매출 (금액 기준). 「원가 반영」은 원가가 잡힌 매출 비중이라 다릅니다. */
+      costAmount: supply ? (cost / supply) * 100 : 0,
       amountCovered: supply ? ((supply - uncovered) / supply) * 100 : 100,
     },
     groups: Array.from(groups.values()).sort((a, b) => b.amount - a.amount),
@@ -1197,10 +1214,12 @@ function profitCostCard(calc) {
     warn.push('그만큼 마진·실수령이 실제보다 크게 보입니다.');
   }
   return `<div class="card pnl-card">
-    <div class="section-head" style="margin:0 0 9px"><h2>원가 산정</h2><span class="count">매출의 ${profitPctText(coverage)}에 원가 반영</span></div>
+    <div class="section-head" style="margin:0 0 9px"><h2>원가 산정</h2><span class="count">원가 반영 매출 ${profitPctText(coverage)}</span></div>
     <div class="seg pnl-seg" data-profit-path-seg>${seg('a', '상품 원가')}${seg('b', '매입 전표 역산')}</div>
     <div class="pnl-bar" role="img" aria-label="원가 반영 비중 ${profitPctText(coverage)}"><i style="width:${coverage}%"></i></div>
-    <div class="stat-row"><span class="k">원가 반영 수량</span><span class="v">${n0(calc.costedQty)} / ${n0(calc.saleQty)}장</span></div>
+    <div class="stat-row"><span class="k">원가율 (원가 ÷ 매출)</span><span class="v">${profitPctText(rate.costAmount)}</span></div>
+    <div class="stat-row"><span class="k">원가 반영 매출</span><span class="v">${profitPctText(coverage)} <i class="pnl-mini">${profitShort(calc.supply - missing)} / ${profitShort(calc.supply)}</i></span></div>
+    <div class="stat-row"><span class="k">원가 반영 수량</span><span class="v">${n0(calc.costedQty)} / ${n0(calc.saleQty)}장 (${profitPctText(rate.cost)})</span></div>
     <div class="stat-row"><span class="k">원가 미입력</span><span class="v${calc.missItems ? ' pnl-warn-text' : ''}">${n0(calc.missItems)}건 · ${profitAmount(calc.missAmount)}</span></div>
     <div class="stat-row"><span class="k">품목 없는 전표</span><span class="v${calc.noItemCount ? ' pnl-warn-text' : ''}">${n0(calc.noItemCount)}건 · ${profitAmount(calc.noItemAmount)}</span></div>
     ${warn.length ? `<div class="pnl-warn">${warn.map((t) => `<p>${esc(t)}</p>`).join('')}</div>` : ''}
@@ -1511,20 +1530,21 @@ const profitCostPrice = (t) => {
   return Math.abs(Math.round((Number(t.amount) || 0) / qty));
 };
 
-function profitCostFixRowHtml(t) {
+function profitCostFixRowHtml(t, picks) {
   const opts = [t.color, t.size].filter(nonEmpty).join(' · ');
+  const pick = t.productId ? null : ((picks || {})[t.key] || null);
   const catChip = t.productId
     ? `<button type="button" class="pnl-cat-chip" data-cost-cat="${esc(t.key)}">${esc(t.cat)} <i>▾</i></button>`
     : `<span class="pnl-cat-chip is-miss">품목 미연결</span>`;
+  const picker = t.productId ? '' : `<button type="button" class="pnl-link-row" data-cost-link="${esc(t.key)}">
+      <span class="k">상품</span>
+      <span class="v">${pick ? `${esc(pick.name)}${pick.code ? ` · ${esc(pick.code)}` : ''}` : '상품 고르기 — 품번·품명으로 찾기'}</span>
+      <span class="go">${pick ? '바꾸기 ▾' : '고르기 ▾'}</span>
+    </button>`;
   /* iOS Safari — type="number" 대신 text + inputmode=numeric (키패드·커서 문제 없이 숫자만 찍힘) */
-  const input = t.productId
-    ? `<label class="field"><span>원가 <i class="pnl-field-hint">1장 기준</i></span>
+  const input = `<label class="field"><span>원가 <i class="pnl-field-hint">1장 기준</i></span>
          <input type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" enterkeyhint="done"
-                placeholder="0" data-cost-input="${t.productId}" data-cost-qty="${t.qty}" /></label>`
-    : `<div class="pnl-fix-link">
-         <p class="pnl-field-note">전표 품목이 상품과 연결되어 있지 않아 원가를 저장할 곳이 없습니다. 「상품 연결」을 누르고 같은 품번·이름의 상품을 고르면 이 줄에서 바로 원가를 넣을 수 있습니다.</p>
-         <button type="button" class="btn-ghost btn-inline" data-cost-link="${esc(t.key)}">상품 연결 · 원가 입력</button>
-       </div>`;
+                placeholder="0" data-cost-input="${t.productId || ''}" data-cost-target="${esc(t.key)}" data-cost-qty="${t.qty}" /></label>`;
   return `<div class="pnl-fix-row${t.productId ? '' : ' is-miss'}" data-fix-row="${esc(t.key)}">
     <div class="pnl-fix-head">
       <span class="pnl-detail-code">${esc(t.code || '—')}</span>
@@ -1532,33 +1552,58 @@ function profitCostFixRowHtml(t) {
       ${catChip}
     </div>
     <div class="pnl-fix-sub">${opts ? esc(opts) + ' · ' : ''}${n0(t.qty)}장 × ${won(profitCostPrice(t))} = ${profitAmount(t.amount)}</div>
+    ${picker}
     ${input}
   </div>`;
 }
 
-/* 원가 미입력 시트 상태 — 카테고리·상품 연결을 눌렀을 때 어느 줄인지 알기 위해 */
-const PROFIT_COST_FIX = { month: null, targets: [], picked: null };
+/* 원가 미입력 시트 상태 — 카테고리·상품 연결·입력값을 이어 가기 위해 */
+const PROFIT_COST_FIX = { month: null, targets: [], picks: {}, draft: {}, picked: null, pickProducts: [] };
 
 function openProfitCostFix(calc, onSaved) {
   const targets = calc.costTargets || [];
   PROFIT_COST_FIX.month = calc.month;
   PROFIT_COST_FIX.targets = targets;
-  const editable = targets.filter((t) => t.productId);
-  const rows = targets.map(profitCostFixRowHtml).join('');
+  /* 자동 매칭 후보가 있으면 미리 선택해 둔다 (선택만 하면 저장 가능) */
+  const picks = PROFIT_COST_FIX.picks || {};
+  targets.forEach((t) => {
+    if (!t.productId && !picks[t.key] && t.candidate) picks[t.key] = t.candidate;
+  });
+  PROFIT_COST_FIX.picks = picks;
   const view = {
     html: () => `${sheetHead('원가 미입력 상품', `${profitMonthLabel(calc.month)} 판매분 · 원가를 넣으면 수익을 바로 다시 계산합니다`, { actions: chip(`${n0(targets.length)}건`) })}
       <div class="pnl-fix-form">
-        ${rows || emptyHTML('원가 미입력 상품이 없습니다')}
-        ${editable.length ? `<div class="pnl-subtotal"><span>입력한 원가 (1장 × 판매수량)</span><b data-cost-preview>0원</b></div>
+        ${targets.map((t) => profitCostFixRowHtml(t, picks)).join('') || emptyHTML('원가 미입력 상품이 없습니다')}
+        ${targets.length ? `<div class="pnl-subtotal"><span>입력한 원가 (1장 × 판매수량)</span><b data-cost-preview>0원</b></div>
         <p class="pnl-field-note" data-cost-preview-note>원가를 넣으면 그만큼 마진이 줄고, 카테고리 분배까지 다시 계산됩니다.</p>
         <button type="button" class="btn-primary pnl-save" data-profit-save-cost>저장</button>` : ''}
         <p class="note">저장하면 상품(products.cost)에 바로 기록되고, 보던 수익 화면이 즉시 다시 계산됩니다. 판매단가는 이 달 전표 기준입니다.</p>
-        <p class="note">줄의 카테고리(다이마루·데님·직기·기타)를 누르면 그 상품의 카테고리를 바꿀 수 있습니다. 데님·직기는 디자이너와 나누고, 나머지는 대표님 100%입니다.</p>
+        <p class="note">「품목 미연결」 줄은 상품을 골라 주면 그 상품에 원가가 저장됩니다. 줄의 카테고리(다이마루·데님·직기·기타)를 누르면 분류도 바꿀 수 있습니다.</p>
       </div>`,
     month: calc.month,
     onSaved,
+    /* 다시 그릴 때(상품을 고르고 돌아올 때) 입력해 둔 값을 되살린다 */
+    after: (body) => {
+      body.querySelectorAll('[data-cost-target]').forEach((el) => {
+        const v = PROFIT_COST_FIX.draft[el.dataset.costTarget];
+        if (v) el.value = v;
+      });
+      profitCostFixPreview(body);
+    },
   };
   presentSheet(view);
+}
+
+function profitCostDraftRead(body) {
+  const out = {};
+  if (!body) return out;
+  body.querySelectorAll('[data-cost-target]').forEach((el) => {
+    const v = String(el.value || '').trim();
+    if (v) out[el.dataset.costTarget] = v;
+    else delete out[el.dataset.costTarget];
+  });
+  PROFIT_COST_FIX.draft = out;
+  return out;
 }
 
 /* 원가를 저장·연결한 뒤 시트를 새 계산으로 다시 열기 */
@@ -1877,7 +1922,7 @@ async function profitHandleClick(e) {
   const linkBtn = e.target.closest('[data-cost-link]');
   if (linkBtn) {
     const target = (PROFIT_COST_FIX.targets || []).find((t) => String(t.key) === linkBtn.dataset.costLink);
-    if (target) await openProfitProductPick(target);
+    if (target) { PROFIT_COST_FIX.pickedFrom = 'fix'; await openProfitProductPick(target); }
     return true;
   }
 
@@ -1885,11 +1930,14 @@ async function profitHandleClick(e) {
   const autoChange = e.target.closest('[data-auto-change]');
   if (autoChange) {
     const row = (PROFIT_COST_FIX.auto || []).find((a) => String(a.key) === autoChange.dataset.autoChange);
-    if (row) await openProfitProductPick({ key: row.key, name: row.itemName || row.name, code: row.itemCode || '', qty: row.qty, itemIds: row.itemIds || [] });
+    if (row) {
+      PROFIT_COST_FIX.pickedFrom = 'auto';
+      await openProfitProductPick({ key: row.key, name: row.itemName || row.name, code: row.itemCode || '', qty: row.qty, itemIds: row.itemIds || [] });
+    }
     return true;
   }
 
-  /* 상품 연결 선택 */
+  /* 상품 연결 선택 — 시트를 닫지 않고 그 줄만 바꿔서 입력값을 그대로 둔다 */
   const pickRow = e.target.closest('[data-cost-link-pick]');
   if (pickRow) {
     const pid = Number(pickRow.dataset.costLinkPick);
@@ -1902,8 +1950,25 @@ async function profitHandleClick(e) {
       const { data: rows, error } = await sb.from('slip_items').update({ product_id: pid }).in('id', ids).select('id,product_id');
       if (error) throw error;
       if (!rows || rows.length !== ids.length) throw new Error(`전표 품목 ${ids.length}건 중 ${(rows || []).length}건만 저장됨`);
+      const p = (PROFIT_COST_FIX.pickProducts || []).find((x) => Number(x.id) === pid) || null;
+      if (target) {
+        target.productId = pid;
+        if (p) {
+          target.cat = profitCatOf(p, p.code, p.name);
+          target.code = p.code || target.code;
+          target.name = p.name || target.name;
+          PROFIT_COST_FIX.picks[target.key] = { id: pid, name: p.name || '', code: p.code || '' };
+        }
+      }
       forget('profitItems');
-      await profitReopenCostFix(`상품 ${ids.length}건 연결 · 원가를 넣어 주세요`);
+      if (PROFIT_COST_FIX.pickedFrom === 'auto') {
+        closeSheet();
+        toast(`상품 ${ids.length}건 연결로 저장했습니다`);
+        if (state.tab === 'profit') renderProfit(true);
+      } else {
+        popSheet();
+        toast(`상품 ${ids.length}건 연결 — 원가를 넣고 저장해 주세요`);
+      }
     } catch (err) {
       pickRow.dataset.busy = '';
       toast(`상품 연결에 실패했습니다 (${(err && err.message) || err})`, true);
@@ -1976,6 +2041,9 @@ async function profitHandleClick(e) {
   const saveCost = e.target.closest('[data-profit-save-cost]');
   if (saveCost) {
     const body = document.getElementById('sheet-body');
+    profitCostDraftRead(body);
+    const targets = PROFIT_COST_FIX.targets || [];
+    const picks = PROFIT_COST_FIX.picks || {};
     const pick = [];
     let bad = false;
     body.querySelectorAll('[data-cost-input]').forEach((el) => {
@@ -1983,15 +2051,33 @@ async function profitHandleClick(e) {
       if (raw === '') return;
       const v = Math.round(Number(raw));
       if (!Number.isFinite(v) || v <= 0) { bad = true; return; }
-      pick.push({ id: Number(el.dataset.costInput), cost: v });
+      const target = targets.find((t) => String(t.key) === String(el.dataset.costTarget)) || null;
+      const pidFromRow = Number(el.dataset.costInput) || 0;
+      const picked = picks[el.dataset.costTarget];
+      pick.push({ target, id: pidFromRow || (picked && picked.id) || 0, cost: v });
     });
     if (bad) { toast('원가는 1원 이상 숫자로 입력해 주세요', true); return true; }
     if (!pick.length) { toast('원가를 입력해 주세요', true); return true; }
+    const noProduct = pick.filter((u) => !u.id);
+    if (noProduct.length) {
+      toast(`「${(noProduct[0].target && noProduct[0].target.name) || '미연결'}」 줄은 상품을 먼저 골라 주세요`, true);
+      if (noProduct[0].target) { PROFIT_COST_FIX.pickedFrom = 'fix'; await openProfitProductPick(noProduct[0].target); }
+      return true;
+    }
     saveCost.disabled = true;
     saveCost.textContent = '저장 중…';
     const failed = [];
     for (const u of pick) {
       try {
+        /* 전표 품목이 상품에 안 붙어 있으면 먼저 연결하고, 그 상품에 원가를 저장합니다 */
+        if (u.target && !u.target.productId) {
+          const ids = (u.target.itemIds || []).map(Number).filter((x) => Number.isFinite(x));
+          const { data: linkRows, error: linkErr } = await sb.from('slip_items').update({ product_id: u.id }).in('id', ids).select('id');
+          if (linkErr) throw linkErr;
+          if (!linkRows || linkRows.length !== ids.length) throw new Error('전표 품목 연결이 일부만 저장됨');
+          u.target.productId = u.id;
+          forget('profitItems');
+        }
         const { data: rows, error } = await sb.from('products').update({ cost: u.cost }).eq('id', u.id).select('id,cost');
         if (error) throw error;
         if (!rows || !rows.length) throw new Error('저장된 행이 없습니다. 권한을 확인해 주세요.');
@@ -2002,6 +2088,8 @@ async function profitHandleClick(e) {
       }
     }
     forget('products'); // 다음 계산은 DB에서 다시 읽어 맞춘다
+    PROFIT_COST_FIX.draft = {};
+    PROFIT_COST_FIX.picks = {};
     if (failed.length) {
       toast(`원가 ${n0(pick.length - failed.length)}건 저장 · ${n0(failed.length)}건 실패 (${failed[0]})`, true);
       saveCost.disabled = false;
@@ -2085,7 +2173,9 @@ function profitHandleInput(e) {
     return;
   }
   if (e.target.closest('[data-cost-input]')) {
-    profitCostFixPreview(document.getElementById('sheet-body'));
+    const body = document.getElementById('sheet-body');
+    profitCostDraftRead(body);
+    profitCostFixPreview(body);
     return;
   }
   if (!e.target.closest('[data-profit-shared], [data-profit-shared-vatinc], [data-profit-shared-invoice]')) return;

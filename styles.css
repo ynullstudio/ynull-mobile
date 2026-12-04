@@ -1795,6 +1795,25 @@ details.more[open] > summary::after { content: "▴"; }
 .pnl-fix-link { display: grid; gap: 8px; }
 .pnl-fix-link .btn-ghost { justify-self: start; }
 
+/* 미연결 줄의 상품 선택 줄 */
+.pnl-link-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px dashed color-mix(in srgb, var(--warn) 45%, var(--border));
+  background: color-mix(in srgb, var(--warn) 8%, var(--surface));
+  color: var(--text);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.pnl-link-row .k { font-size: 11px; color: var(--muted); flex: none; }
+.pnl-link-row .v { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pnl-link-row .go { flex: none; font-size: 11px; font-weight: 700; color: var(--accent); }
+
 /* 카테고리 칩 — 누르면 바뀜 */
 .pnl-cat-chip {
   margin-left: auto;

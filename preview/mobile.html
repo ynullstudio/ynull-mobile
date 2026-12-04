@@ -82,7 +82,12 @@
     if (autoNull > 0) {
       var rest = autoNull;
       fx.profit.items.forEach(function (it) {
-        if (rest > 0 && it.product_id !== null && it.code) { it.product_id = null; rest -= 1; }
+        if (rest > 0 && it.product_id !== null && it.code) {
+          it.product_id = null;
+          it.color = '테스트';
+          it.size = 'XXL';
+          rest -= 1;
+        }
       });
     }
 
