@@ -1703,7 +1703,7 @@ window.__YPOS_FIXTURE__ = {
 "balance": 8924569,
 "name": "강인구(광기획)",
 "memo": "광패턴 11월 패턴비 (명세표 없음)",
-"cat": "기타경비",
+"cat": "경비-기타경비",
 "partner_id": null,
 "slip_id": null
 },
@@ -1716,7 +1716,7 @@ window.__YPOS_FIXTURE__ = {
 "balance": 8873969,
 "name": "문용건",
 "memo": "미르부자재 11월 부자재",
-"cat": "기타경비",
+"cat": "경비-기타경비",
 "partner_id": null,
 "slip_id": null
 },
@@ -1729,7 +1729,7 @@ window.__YPOS_FIXTURE__ = {
 "balance": 8924569,
 "name": "손점수",
 "memo": "제이앤비 11월 완성비",
-"cat": "기타경비",
+"cat": "경비-기타경비",
 "partner_id": 31,
 "slip_id": null
 },
