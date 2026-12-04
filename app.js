@@ -678,6 +678,19 @@ async function renderHome(force) {
 /* =========================================================================
    상품·재고
    ========================================================================= */
+function productCatOptions() {
+  return (typeof PROFIT_CATS !== 'undefined' && PROFIT_CATS && PROFIT_CATS.length)
+    ? PROFIT_CATS
+    : ['다이마루', '데님', '직기', '기타'];
+}
+
+/* 저장된 카테고리 → 없으면 수익 화면과 같은 자동 판정 */
+function categoryOfProduct(p) {
+  const saved = String((p && p.category) || '').trim();
+  if (productCatOptions().includes(saved)) return saved;
+  return typeof profitCatAuto === 'function' ? profitCatAuto(p && p.code, p && p.name) : '기타';
+}
+
 function productCard(p) {
   const code = nonEmpty(p.code) ? String(p.code) : '—';
   const opts = [p.color, p.size].filter(nonEmpty).join(' · ');
@@ -687,7 +700,7 @@ function productCard(p) {
     <span class="thumb code">${esc(code)}</span>
     <span class="item-body">
       <span class="item-title"><span class="t">${esc(p.name || '이름 없음')}</span>${p.dormant ? chip('휴면', 'chip-warn') : ''}</span>
-      <span class="item-sub">${opts ? `<span>${esc(opts)}</span>` : '<span>옵션 없음</span>'}${nonEmpty(p.category) ? `<span class="dot">·</span><span>${esc(p.category)}</span>` : ''}</span>
+      <span class="item-sub">${opts ? `<span>${esc(opts)}</span>` : '<span>옵션 없음</span>'}<span class="dot">·</span><span>${esc(categoryOfProduct(p))}</span></span>
     </span>
     <span class="item-meta">
       <span class="item-amount">${won(p.price)}</span>
@@ -1272,14 +1285,19 @@ async function openProduct(id) {
         <div class="kv-row"><dt>품번</dt><dd><span class="mono">${esc(p.code || '—')}</span></dd></div>
         <div class="kv-row"><dt>색상</dt><dd>${esc(p.color || '—')}</dd></div>
         <div class="kv-row"><dt>사이즈</dt><dd>${esc(p.size || '—')}</dd></div>
-        <div class="kv-row"><dt>분류</dt><dd>${esc(p.category || '—')}</dd></div>
+        <div class="kv-row"><dt>카테고리</dt><dd>${esc(p.category || '자동')}</dd></div>
         <div class="kv-row"><dt>상태</dt><dd>${p.dormant ? '휴면' : '판매중'}</dd></div>
       </dl>
-      <div class="sheet-section-title"><span>재고·단가 수정</span><span class="count">즉시 저장</span></div>
+      <div class="sheet-section-title"><span>재고·단가·카테고리 수정</span><span class="count">즉시 저장</span></div>
       <div class="card" style="display:grid;gap:10px">
         <div class="form-grid">
-          <label class="field"><span>현재고 (장)</span><input type="number" inputmode="numeric" step="1" value="${num(p.stock) || 0}" data-edit-stock /></label>
-          <label class="field"><span>단가 (원)</span><input type="number" inputmode="numeric" step="1" value="${num(p.price) || 0}" data-edit-price /></label>
+          <label class="field"><span>현재고 (장)</span><input type="text" inputmode="numeric" pattern="[0-9]*" value="${num(p.stock) || 0}" data-edit-stock /></label>
+          <label class="field"><span>단가 (원)</span><input type="text" inputmode="numeric" pattern="[0-9]*" value="${num(p.price) || 0}" data-edit-price /></label>
+        </div>
+        <div class="field"><span>카테고리 (수익 분배) <i class="pnl-field-hint">데님·직기만 디자이너와 나눔</i></span>
+          <div class="seg pnl-seg" data-product-catseg data-current="${esc(categoryOfProduct(p))}">
+            ${productCatOptions().map((c) => `<button type="button" data-product-catset="${esc(c)}" class="${categoryOfProduct(p) === c ? 'is-active' : ''}">${esc(c)}</button>`).join('')}
+          </div>
         </div>
         <button type="button" class="btn-primary" style="padding:11px" data-save-product="${p.id}">저장</button>
       </div>
@@ -2369,6 +2387,9 @@ async function saveProductEdits(id) {
     toast('재고와 단가를 입력해 주세요', true);
     return;
   }
+  const catSeg = body.querySelector('[data-product-catseg]');
+  const catOn = catSeg ? catSeg.querySelector('[data-product-catset].is-active') : null;
+  const category = catOn ? catOn.dataset.productCatset : '';
   const stock = Math.round(Number(rawStock));
   const price = Math.round(Number(rawPrice));
   if (!Number.isFinite(stock) || !Number.isFinite(price) || stock < 0 || price < 0) {
@@ -2378,13 +2399,16 @@ async function saveProductEdits(id) {
   const btn = body.querySelector('[data-save-product]');
   if (btn) { btn.disabled = true; btn.textContent = '저장 중…'; }
   try {
-    const { data: rows, error } = await sb.from('products').update({ stock, price }).eq('id', id).select('id,stock,price');
+    const patch = { stock, price };
+    if (category) patch.category = category;
+    const { data: rows, error } = await sb.from('products').update(patch).eq('id', id).select('id,stock,price,category');
     if (error) throw error;
     if (!rows || !rows.length) throw new Error('저장된 행이 없습니다. 권한을 확인해 주세요.');
     const cached = (state.data.products && state.data.products.rows) || [];
     const p = cached.find((x) => String(x.id) === String(id));
-    if (p) { p.stock = stock; p.price = price; }
-    toast('재고·단가를 저장했습니다');
+    if (p) { p.stock = stock; p.price = price; if (category) p.category = category; }
+    forget('products');
+    toast(category ? `저장했습니다 · 카테고리 ${category}` : '재고·단가를 저장했습니다');
     paintSheet();
     if (state.tab === 'products') renderProducts(false);
   } catch (err) {
@@ -3647,6 +3671,13 @@ function handleSheetClick(e) {
 
   const saveProductBtn = e.target.closest('[data-save-product]');
   if (saveProductBtn) { saveProductEdits(saveProductBtn.dataset.saveProduct); return; }
+
+  const catSet = e.target.closest('[data-product-catset]');
+  if (catSet) {
+    const seg = catSet.closest('[data-product-catseg]');
+    if (seg) seg.querySelectorAll('[data-product-catset]').forEach((b) => b.classList.toggle('is-active', b === catSet));
+    return;
+  }
 
   const slip = e.target.closest('[data-open-slip]');
   if (slip) { openSlip(slip.dataset.openSlip); return; }
