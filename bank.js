@@ -356,7 +356,8 @@ function bankMatchPartner(tx, partners, aliases) {
   const n = bankNorm(tx.name);
   if (!n) return null;
   if (aliases[n]) {
-    const p = partners.find((x) => String(x.id) === String(aliases[n]));
+    const id = String(aliases[n]).replace(/^buy:/, '');
+    const p = partners.find((x) => String(x.id) === id);
     if (p) return p;
   }
   const pick = (list) => {
@@ -373,6 +374,19 @@ function bankMatchPartner(tx, partners, aliases) {
   return part.length ? pick(part) : null;
 }
 
+/* 와이포스에 없는 매입처를 새로 만든다 (부가세 미적용 — 필요하면 와이포스 거래처 설정에서 바꿈) */
+async function bankNewBuyer(name) {
+  const clean = String(name || '').trim().slice(0, 40);
+  if (!clean) throw new Error('거래처 이름이 비어 있어요');
+  const { data: got, error } = await sb.from('partners').select('id,name,kind').eq('name', clean).maybeSingle();
+  if (error) throw error;
+  if (got) return got;
+  const { data: made, error: e2 } = await sb.from('partners').insert({ name: clean, kind: '매입처', vat: 0 }).select('id,name,kind').single();
+  if (e2) throw new Error(`새 매입처를 만들지 못했어요 (${e2.message}). 와이포스에서 먼저 추가해 주세요.`);
+  forget('partners');
+  return made;
+}
+
 /* 공용 입금/지급 전표 금액 부호: 판매처 입금·매입처 지급은 +, 반대(환불)는 − */
 function bankSlipPayment(tx, partner) {
   const normal = (tx.kind === '입금') !== isBuyer(partner);
@@ -380,7 +394,9 @@ function bankSlipPayment(tx, partner) {
 }
 
 /* 한 건 저장: 비공개 bank_tx 에 먼저 넣고, 거래처 건이면 공용 입금/지급 전표를 만든다 */
+/* choice: 'owner' | 'skip' | 'exp:<분류>' | '<거래처 id>' (입금·지급만) | 'buy:<id>' (명세표 없는 매입처 — 매입+지급을 한 장에) */
 async function bankSaveTx(tx, choice, partner) {
+  const direct = choice.startsWith('buy:') && tx.kind === '출금' && isBuyer(partner);
   const cat = choice === 'owner' ? '대표자' : choice === 'skip' ? '제외' : choice.startsWith('exp:') ? `경비-${choice.slice(4)}` : '거래처';
   const { data: row, error } = await sb.from('bank_tx').insert({
     date: tx.date, time: tx.time || '', kind: tx.kind, amount: tx.amount,
@@ -391,14 +407,14 @@ async function bankSaveTx(tx, choice, partner) {
   if (error) throw error;
   if (cat !== '거래처') return row.id;
   const head = tx.cash && bankNorm(partner.name) !== bankNorm(tx.name) ? '현금지급(통장에서 찾아서)' : `은행${tx.kind}`;
-  const memo = [head, tx.cash ? '' : tx.name, tx.memo].filter(nonEmpty).join(' · ');
+  const memo = [direct ? '바로결제(명세표 없음)' : '', head, tx.cash ? '' : tx.name, tx.memo].filter(nonEmpty).join(' · ');
   const { data: slip, error: e2 } = await sb.from('slips').insert({
     date: tx.date,
     time: tx.time || timeNow(),
     partner_id: Number(partner.id),
     kind: isBuyer(partner) ? '매입' : '판매',
     memo: memo.slice(0, 120),
-    total: 0,
+    total: direct ? tx.amount : 0, // 바로결제: 산 금액 = 준 금액 → 미지급은 그대로, 매입액만 잡힘
     payment: bankSlipPayment(tx, partner),
     discount: 0,
     vat: 0,
@@ -601,7 +617,8 @@ async function bankOpenReview(txsIn, source) {
     const maybe = !prev && partner && manual.find((s) => s.date === tx.date && Math.abs(num(s.payment) || 0) === tx.amount
       && String(s.partner_id) === String(partner.id));
     const cat = !isOwner && !partner ? (al && String(al).startsWith('exp:') ? String(al).slice(4) : bankExpenseCat(tx)) : '';
-    const choice = isOwner ? 'owner' : partner ? String(partner.id) : cat ? `exp:${cat}` : '';
+    const direct = partner && tx.kind === '출금' && String(al || '').startsWith('buy:');
+    const choice = isOwner ? 'owner' : partner ? `${direct ? 'buy:' : ''}${partner.id}` : cat ? `exp:${cat}` : '';
     return { i, tx, done, hidden, partner, viaOwner, auto: choice, maybe, choice, on: Boolean(choice) && !maybe };
   });
   const todo = rows.filter((r) => !r.done && !r.hidden);
@@ -609,6 +626,11 @@ async function bankOpenReview(txsIn, source) {
   const hiddenN = rows.filter((r) => r.hidden).length;
   const formId = `bank-review-${Date.now()}`;
 
+  // 새 매입처 이름: 받는 분 이름(대표 이름으로 뺀 건 메모) — 이미 같은 이름 거래처가 있으면 안 보임
+  const newName = (r) => {
+    const nm = String((bankIsOwnerName(r.tx.name, ownerName) ? r.tx.memo : r.tx.name) || '').trim();
+    return nm && !partners.some((p) => bankNorm(p.name) === bankNorm(nm)) ? nm : '';
+  };
   const options = (r) => {
     const fit = partners.filter((p) => bankFits(r.tx, p));
     const other = partners.filter((p) => !bankFits(r.tx, p));
@@ -617,7 +639,9 @@ async function bankOpenReview(txsIn, source) {
       <option value="owner"${r.choice === 'owner' ? ' selected' : ''}>🔒 대표자 (${r.tx.kind === '입금' ? '내 돈 넣음' : '내 돈 뺌'})</option>
       <option value="skip"${r.choice === 'skip' ? ' selected' : ''}>🔒 개인·기타 (다음부터 숨김)</option>
       ${r.tx.kind === '출금' ? `<optgroup label="🔒 경비">${EXPENSE_CATS.map((c) => `<option value="exp:${c}"${r.choice === `exp:${c}` ? ' selected' : ''}>경비 · ${c}</option>`).join('')}</optgroup>` : ''}
-      ${fit.length ? `<optgroup label="${r.tx.kind === '입금' ? '판매처 입금 (공용)' : '매입처 지급 (공용)'}">${fit.map(opt).join('')}</optgroup>` : ''}
+      ${fit.length ? `<optgroup label="${r.tx.kind === '입금' ? '판매처 입금 (공용)' : '매입처 지급 — 명세표 있음 (공용)'}">${fit.map(opt).join('')}</optgroup>` : ''}
+      ${r.tx.kind === '출금' && fit.length ? `<optgroup label="매입처 바로결제 — 명세표 없음 (공용)">${fit.map((p) => `<option value="buy:${p.id}"${`buy:${p.id}` === r.choice ? ' selected' : ''}>${esc(p.name)} · 바로결제</option>`).join('')}</optgroup>` : ''}
+      ${r.tx.kind === '출금' && newName(r) ? `<option value="new:"${r.choice === 'new:' ? ' selected' : ''}>＋ 새 매입처 '${esc(newName(r))}' 만들고 바로결제</option>` : ''}
       ${other.length ? `<optgroup label="${r.tx.kind === '입금' ? '매입처 (환불받음)' : '판매처 (환불해 줌)'}">${other.map(opt).join('')}</optgroup>` : ''}`;
   };
 
@@ -681,8 +705,15 @@ async function bankOpenReview(txsIn, source) {
         let ok = 0;
         const failed = [];
         for (const r of pick) {
-          const partner = /^\d+$/.test(r.choice) ? partners.find((p) => String(p.id) === r.choice) : null;
+          const pid = (r.choice.match(/^(?:buy:)?(\d+)$/) || [])[1];
+          let partner = pid ? partners.find((p) => String(p.id) === pid) : null;
           try {
+            if (r.choice === 'new:') {
+              partner = await bankNewBuyer(newName(r));
+              if (!partners.some((p) => String(p.id) === String(partner.id))) partners.push(partner);
+              r.choice = `buy:${partner.id}`;
+              if (bankIsOwnerName(r.tx.name, ownerName)) r.tx.cash = true;
+            }
             // 저장 직전에 한 번 더: 다른 기기에서 방금 넣었으면 건너뜀
             const { data: dup } = await sb.from('bank_tx').select('id,date,time,kind,amount,balance,name').eq('date', r.tx.date);
             if ((dup || []).some((x) => bankSameTx(x, r.tx))) { ok += 1; continue; }
