@@ -1,14 +1,14 @@
 /* Y.POS · 와이널 모바일 ERP — 서비스 워커
    앱 셸만 캐시합니다. Supabase API 응답은 절대 캐시하지 않습니다(항상 최신). */
 
-const VERSION = 'ynull-v11';
+const VERSION = 'ynull-v12';
 const SHELL = [
   './',
   './index.html',
-  './styles.css?v=11',
+  './styles.css?v=12',
   './app.js?v=10',
-  './profit.js?v=11',
-  './bank.js?v=10',
+  './profit.js?v=12',
+  './bank.js?v=12',
   './manifest.json',
   './icons/icon-192.png',
   './icons/icon-512.png',

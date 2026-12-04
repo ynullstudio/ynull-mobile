@@ -1345,6 +1345,101 @@ details.more[open] > summary::after { content: "▴"; }
 .bank-sums .bank-owner { margin: 0; cursor: default; }
 @media (min-width: 900px) { .bank-sums { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 
+/* ── 입출금 탭: 저번달·이번달 수익 카드 ─────────────────── */
+.bank-profit-pair { display: grid; gap: 10px; }
+.bank-sums .bank-profit { cursor: pointer; }
+.bank-profit {
+  gap: 5px;
+  padding: 15px 16px;
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--border));
+  background:
+    radial-gradient(120% 90% at 100% 0%, var(--accent-soft), transparent 62%),
+    var(--surface);
+}
+.bank-profit .bank-owner-label { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.bank-profit .bank-owner-amt { font-size: 25px; letter-spacing: -0.02em; }
+.bank-profit.is-neg .bank-owner-amt { color: var(--danger); }
+.bank-profit-month { font-style: normal; font-weight: 600; color: var(--muted); font-size: 11.5px; }
+.bank-profit-tag { font-style: normal; font-size: 11px; font-weight: 700; color: var(--danger); background: var(--danger-soft); border-radius: 6px; padding: 1px 6px; }
+.bank-profit .bank-owner-sub b { font-weight: 750; color: var(--ok); font-variant-numeric: tabular-nums; }
+.bank-profit .bank-owner-sub b.neg { color: var(--danger); }
+.bank-profit-hint { display: flex; align-items: center; gap: 2px; font-size: 12px; font-weight: 650; color: var(--accent); margin-top: 2px; }
+.bank-profit-hint i { font-style: normal; font-weight: 700; }
+.bank-profit-empty { color: var(--muted); font-size: 13px; }
+@media (min-width: 900px) {
+  .bank-sums { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bank-profit-pair { grid-column: 1 / -1; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bank-expense { grid-column: 1 / -1; }
+}
+
+/* ── 은행 기록 메모: 한 줄 접기 → 눌러서 펼치기 ─────────── */
+.item-memo {
+  font-size: 12.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.item-memo.is-open { white-space: normal; word-break: break-word; overflow: visible; color: var(--text-2); }
+.item-memo-more { font-size: 11.5px; font-weight: 700; color: var(--accent); }
+.item-card.is-memo-tappable { cursor: pointer; }
+
+/* ── 수익 상세 (2단계 드릴다운) ──────────────────────────── */
+.bpd-head { display: flex; align-items: flex-start; gap: 10px; margin: 2px 0 14px; }
+.bpd-back, .bpd-gear {
+  flex: none; width: 38px; height: 38px; border-radius: 11px;
+  border: 1px solid var(--border); background: var(--surface-2); color: var(--text-2);
+  display: grid; place-items: center; cursor: pointer;
+}
+.bpd-back svg, .bpd-gear svg { width: 17px; height: 17px; }
+.bpd-head-text { flex: 1; min-width: 0; }
+.bpd-eyebrow { font-size: 11.5px; font-weight: 700; color: var(--accent); }
+.bpd-head h2 { font-size: 22px; font-weight: 800; letter-spacing: -0.02em; margin: 1px 0 2px; }
+.bpd-head p { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+.bpd-flow { display: grid; gap: 8px; }
+.bpd-row { border: 1px solid var(--border); background: var(--surface); border-radius: var(--radius-sm); padding: 13px 15px; }
+.bpd-line { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.bpd-label { font-size: 14.5px; font-weight: 650; color: var(--text-2); }
+.bpd-value { display: flex; align-items: center; gap: 8px; }
+.bpd-amt { font-size: 19px; font-weight: 780; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+.bpd-row.is-neg .bpd-amt { color: var(--danger); }
+.bpd-row.is-key { border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); background: color-mix(in srgb, var(--accent-soft) 70%, var(--surface)); }
+.bpd-sub { margin: 5px 0 0; font-size: 12px; color: var(--muted); }
+.bpd-link { border: 0; background: transparent; color: var(--accent); font-size: 12px; font-weight: 700; cursor: pointer; padding: 2px 0; }
+.bpd-vat { display: grid; gap: 2px; border: 1px dashed var(--border); border-radius: var(--radius-sm); padding: 11px 15px; background: var(--surface-2); }
+.bpd-vat-line { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-size: 13px; font-weight: 650; color: var(--muted); }
+.bpd-vat-line i { font-style: normal; font-size: 11px; font-weight: 600; color: var(--muted); background: var(--surface-3); border-radius: 5px; padding: 1px 5px; }
+.bpd-vat-line b { font-size: 15px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.bpd-vat p { margin: 0; font-size: 11.5px; color: var(--muted); }
+
+.bpd-remain {
+  margin-top: 4px; display: grid; gap: 3px; text-align: left; cursor: pointer; color: var(--text);
+  border: 1px solid color-mix(in srgb, var(--accent) 46%, var(--border));
+  border-radius: var(--radius); padding: 17px 18px;
+  background: radial-gradient(120% 100% at 0% 0%, var(--accent-soft), transparent 70%), var(--surface);
+}
+.bpd-remain-label { display: flex; align-items: baseline; gap: 6px; font-size: 13px; font-weight: 700; color: var(--text-2); }
+.bpd-remain-label i { font-style: normal; font-size: 11.5px; font-weight: 600; color: var(--muted); }
+.bpd-remain strong { font-size: 30px; font-weight: 820; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+.bpd-remain-hint { font-size: 12px; font-weight: 650; color: var(--accent); }
+.bpd-remain.is-neg strong { color: var(--danger); }
+
+.bpd-cash { display: grid; gap: 8px; padding: 10px; border-radius: var(--radius); background: var(--surface-2); border: 1px solid var(--border); }
+.bpd-net {
+  display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
+  padding: 15px 16px; border-radius: var(--radius-sm);
+  background: var(--ok-soft); border: 1px solid color-mix(in srgb, var(--ok) 45%, var(--border));
+}
+.bpd-net span { font-size: 14px; font-weight: 750; color: var(--ok); }
+.bpd-net span i { font-style: normal; font-size: 11px; font-weight: 700; color: var(--danger); background: var(--danger-soft); border-radius: 5px; padding: 1px 5px; }
+.bpd-net strong { font-size: 31px; font-weight: 840; letter-spacing: -0.03em; color: var(--ok); font-variant-numeric: tabular-nums; }
+.bpd-net.is-neg { background: var(--danger-soft); border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); }
+.bpd-net.is-neg span, .bpd-net.is-neg strong { color: var(--danger); }
+.bpd-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.bpd-note { margin: 12px 0 0; font-size: 11.5px; line-height: 1.5; color: var(--muted); }
+
 /* =========================================================================
    이번 달 수익 (profit.js) — 매출 → 원가 → 공동 지출 → 65:35
    ========================================================================= */

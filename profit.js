@@ -914,7 +914,7 @@ function profitSharedConvText(it) {
   return `공급가 ${won(it.supply)}${vat}`;
 }
 
-function openProfitShared(month) {
+function openProfitShared(month, onSaved) {
   const m = month || PROFIT_STATE.month || profitMonthNow();
   const settings = profitSettings();
   const values = profitSharedOf(m);
@@ -935,6 +935,8 @@ function openProfitShared(month) {
         <p class="note">비어 있으면 11월 실측 기본값(월세 532,000 포함 · 퀵 150,000 · 사입 화물 150,000)으로 계산합니다. 저장하면 이 달 값으로 고정됩니다.</p>
         <p class="note">공동 지출은 마진에서 먼저 빠지고, 남은 전체 이익에서 세금을 뺀 뒤 65:35로 나눕니다. 부가세는 손익이 아니므로 여기서 빼지 않습니다.</p>
       </div>`,
+    onSaved,
+    month: m,
   };
   openSheet(view);
 }
@@ -973,7 +975,21 @@ function profitSharedRefresh(body) {
 }
 
 /* ── 시트: 설정 ────────────────────────────────────────────── */
-function openProfitSettings() {
+/* 저장 뒤에 화면을 다시 그릴 곳(입출금 드릴다운 등)을 넘길 수 있습니다 */
+function profitSavedHook() {
+  const top = sheetState.stack.length ? sheetState.stack[sheetState.stack.length - 1] : null;
+  return top && typeof top.onSaved === 'function' ? top.onSaved : null;
+}
+
+function profitAfterSave(message) {
+  const hook = profitSavedHook();
+  closeSheet();
+  toast(message);
+  if (state.tab === 'profit') renderProfit(false);
+  if (hook) hook();
+}
+
+function openProfitSettings(onSaved) {
   const s = profitSettings();
   const seg = (kind, value, label, current) => `<button type="button" data-profit-${kind}="${value}" class="${current === value ? 'is-active' : ''}">${label}</button>`;
   const view = {
@@ -1012,6 +1028,7 @@ function openProfitSettings() {
         <button type="button" class="btn-primary pnl-save" data-profit-save-settings>저장</button>
         <p class="note">설정은 이 기기에만 저장됩니다.</p>
       </div>`,
+    onSaved,
   };
   openSheet(view);
 }
@@ -1146,16 +1163,16 @@ async function profitHandleClick(e) {
   if (saveShared) {
     const body = document.getElementById('sheet-body');
     const values = profitReadSharedInputs(body);
-    profitSaveShared(PROFIT_STATE.month, values);
-    closeSheet();
-    toast('공동 지출을 저장했습니다');
-    renderProfit(false);
+    const top = sheetState.stack.length ? sheetState.stack[sheetState.stack.length - 1] : null;
+    profitSaveShared((top && top.month) || PROFIT_STATE.month, values);
+    profitAfterSave('공동 지출을 저장했습니다');
     return true;
   }
 
   if (e.target.closest('[data-profit-copy-prev]')) {
     const body = document.getElementById('sheet-body');
-    const prevMonth = profitShiftMonth(PROFIT_STATE.month, -1);
+    const top = sheetState.stack.length ? sheetState.stack[sheetState.stack.length - 1] : null;
+    const prevMonth = profitShiftMonth((top && top.month) || PROFIT_STATE.month, -1);
     const prev = profitSharedOf(prevMonth);
     PROFIT_SHARED_ROWS.forEach((it) => {
       const v = prev[it.key] || {};
@@ -1187,9 +1204,7 @@ async function profitHandleClick(e) {
     const pathBtn2 = body.querySelector('[data-profit-pathseg] [data-profit-path].is-active');
     if (pathBtn2) patch.costPath = pathBtn2.dataset.profitPath === 'b' ? 'b' : 'a';
     profitSaveSettings(patch);
-    closeSheet();
-    toast('수익 설정을 저장했습니다');
-    renderProfit(false);
+    profitAfterSave('수익 설정을 저장했습니다');
     return true;
   }
 

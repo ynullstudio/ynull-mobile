@@ -448,6 +448,32 @@ async function bankManualSlips(minDate) {
   return (rows || []).filter((s) => !nonEmpty(s.src) || !String(s.src).startsWith(BANK_SRC));
 }
 
+/* ── 수익 카드 · 2단계 드릴다운 (profit.js 계산을 그대로 씀) ──
+   저번달/이번달 수익 카드를 입출금 맨 위에 두고,
+   카드를 누르면 ① 수익 상세 → ② 남은 금액에서 리스·카드를 빼 유동현금까지 내려갑니다. */
+const BANK_PROFIT_VIEW = { month: '', step: 1 };
+
+function bankProfitMonths() {
+  const now = profitMonthNow();
+  return { now, prev: profitShiftMonth(now, -1) };
+}
+
+async function bankProfitCalc(month, force) {
+  const ctx = await profitLoad(force);
+  if (ctx.error) throw ctx.error;
+  return profitCalc(month, { ...ctx, settings: profitSettings(), shared: profitSharedOf(month) });
+}
+
+/* 이번 달·저번 달 두 벌을 한 번에 (전표·상품은 profit.js 캐시를 그대로 씀) */
+async function bankProfitMonthCalcs(force) {
+  const ctx = await profitLoad(force);
+  if (ctx.error) throw ctx.error;
+  const settings = profitSettings();
+  const m = bankProfitMonths();
+  const of = (month) => profitCalc(month, { ...ctx, settings, shared: profitSharedOf(month) });
+  return { prev: of(m.prev), now: of(m.now) };
+}
+
 /* ── 화면: 전표·거래처 탭의 [입출금] (대표만) ──────────────── */
 async function renderBank(view, force) {
   const access = await bankCheckAccess(force);
@@ -469,9 +495,21 @@ async function renderBank(view, force) {
     view.innerHTML = `${segHTML('docs')}${emptyHTML('입출금은 대표 계정만 볼 수 있어요')}`;
     return;
   }
-  const [ptRes, rowsRes] = await Promise.all([settle(data('partners', force)), settle(bankRows())]);
+
+  /* 카드를 눌러 들어온 수익 상세 (2단계 드릴다운) */
+  if (BANK_PROFIT_VIEW.month) {
+    await renderBankProfit(view, force);
+    return;
+  }
+
+  const [ptRes, rowsRes, pnlRes] = await Promise.all([
+    settle(data('partners', force)),
+    settle(bankRows()),
+    settle(bankProfitMonthCalcs(force)),
+  ]);
   const partners = byId(ptRes.ok ? ptRes.value : []);
   const rows = rowsRes.ok ? rowsRes.value : [];
+  const pnl = pnlRes.ok ? pnlRes.value : null;
 
   const withBal = rows.find((r) => r.balance !== null && r.balance !== undefined);
   let put = 0; let took = 0;
@@ -503,7 +541,10 @@ async function renderBank(view, force) {
         <span class="bank-owner-amt${ownerBal < 0 ? ' neg' : ''}">${won(Math.abs(ownerBal))}</span>
         <span class="bank-owner-sub">넣은 돈 ${won(put)} − 뺀 돈 ${won(took)}</span>
       </div>
-      <div class="card bank-owner">
+      <div class="bank-profit-pair">
+        ${pnl ? bankProfitCardHtml(pnl.prev, 'prev') + bankProfitCardHtml(pnl.now, 'now') : `<div class="card bank-owner bank-profit-empty">수익 계산을 불러오지 못했어요</div>`}
+      </div>
+      <div class="card bank-owner bank-expense">
         <span class="bank-owner-label">이번 달 경비</span>
         <span class="bank-owner-amt">${won(expTotal)}</span>
         <span class="bank-owner-sub">${exp.size ? Array.from(exp).map(([c, v]) => `${esc(c)} ${won(v)}`).join(' · ') : '아직 없어요'}</span>
@@ -522,14 +563,180 @@ function bankRowCard(r, partners) {
   const tone = r.cat === '거래처' ? (r.kind === '입금' ? 'chip-ok' : 'chip-accent') : r.cat === '대표자' ? 'chip-warn' : '';
   const word = r.cat === '거래처' ? (r.kind === '입금' ? '입금' : '지급') : r.kind;
   const tag = r.slip_id ? `data-open-slip="${r.slip_id}"` : '';
-  return `<${tag ? 'button type="button"' : 'div'} class="item-card${tag ? '' : ' is-flat'}" ${tag}>
+  /* 메모는 목록에서 한 줄로 접어 두고, 길면 눌러서 펼칩니다 */
+  const memo = String(r.memo || '').replace(/\s+/g, ' ').trim();
+  const longMemo = memo.length > 22;
+  const memoLine = memo
+    ? `<span class="item-memo${longMemo ? ' is-long' : ''}"${longMemo ? ' data-bank-memo' : ''}>${esc(memo)}</span>${longMemo ? '<span class="item-memo-more" data-bank-memo>메모 더보기</span>' : ''}`
+    : '';
+  const memoCard = longMemo && !tag ? ' data-bank-memo-card' : '';
+  return `<${tag ? 'button type="button"' : 'div'} class="item-card${tag ? '' : (longMemo ? '' : ' is-flat')}${memoCard ? ' is-memo-tappable' : ''}" ${tag}${memoCard}>
     <span class="thumb">${initials(title)}</span>
     <span class="item-body">
       <span class="item-title"><span class="t">${esc(title)}</span>${chip(word, tone)}</span>
-      <span class="item-sub"><span>${esc(fmtDateLabel(r.date, r.time))}</span>${r.name ? `<span class="dot">·</span><span>${esc(r.name)}</span>` : ''}${r.memo ? `<span class="dot">·</span><span>${esc(r.memo)}</span>` : ''}</span>
+      <span class="item-sub"><span>${esc(fmtDateLabel(r.date, r.time))}</span>${r.name ? `<span class="dot">·</span><span>${esc(r.name)}</span>` : ''}</span>
+      ${memoLine}
     </span>
     <span class="item-meta"><span class="item-amount${r.kind === '입금' ? '' : ' neg'}">${r.kind === '입금' ? '+' : '−'}${won(r.amount)}</span></span>
   </${tag ? 'button' : 'div'}>`;
+}
+
+/* ── 수익 카드 (입출금 맨 위 · 저번달 / 이번달) ─────────────── */
+function bankProfitCardHtml(calc, kind) {
+  const rate = profitPctText(100 - calc.settings.designerRate, 0);
+  const neg = calc.net < 0 || calc.owner < 0;
+  return `<button type="button" class="card bank-owner bank-profit${neg ? ' is-neg' : ''}" data-bank-profit-open="${calc.month}">
+    <span class="bank-owner-label">${kind === 'prev' ? '저번달 수익' : '이번달 수익'} <i class="bank-profit-month">${esc(profitMonthLabel(calc.month))}</i>${neg ? '<em class="bank-profit-tag">적자</em>' : ''}</span>
+    <span class="bank-owner-amt">${profitAmount(calc.owner)}</span>
+    <span class="bank-owner-sub">내 ${rate} 몫 · 매출 ${profitShort(calc.supply)} · 유동현금 <b class="${calc.net < 0 ? 'neg' : ''}">${profitAmount(calc.net)}</b></span>
+    <span class="bank-profit-hint">눌러서 상세 보기 <i>›</i></span>
+  </button>`;
+}
+
+/* ── 2단계 드릴다운 화면 ──────────────────────────────────── */
+function bankProfitLine(label, value, opts) {
+  const o = opts || {};
+  const amount = o.minus ? -Math.abs(Number(value) || 0) : (Number(value) || 0);
+  return `<div class="bpd-row${o.minus ? ' is-minus' : ''}${o.key ? ' is-key' : ''}${amount < 0 && !o.minus ? ' is-neg' : ''}">
+    <div class="bpd-line">
+      <span class="bpd-label">${esc(label)}</span>
+      <span class="bpd-value"><b class="bpd-amt">${profitAmount(amount)}</b>${o.action || ''}</span>
+    </div>
+    ${o.sub ? `<p class="bpd-sub">${o.sub}</p>` : ''}
+  </div>`;
+}
+
+function bankProfitDrillHtml(calc, step) {
+  const oRate = profitPctText(100 - calc.settings.designerRate, 0);
+  const dRate = profitPctText(calc.settings.designerRate, calc.settings.designerRate % 1 ? 1 : 0);
+  const tRate = profitPctText(calc.settings.taxRate, calc.settings.taxRate % 1 ? 1 : 0);
+  const sharedNote = calc.sharedItems.map((it) => `${esc(it.label)} ${won(it.supply)}`).join(' · ')
+    + (calc.sharedVat ? ` · 매입세액 +${won(calc.sharedVat)}` : '');
+  const cashOpen = step === 2;
+  return `
+  <div class="bpd-head">
+    <button type="button" class="bpd-back" data-bank-profit-back aria-label="입출금으로 돌아가기">${profitIcon.left}</button>
+    <div class="bpd-head-text">
+      <span class="bpd-eyebrow">수익 상세</span>
+      <h2>${esc(profitMonthLabel(calc.month))} 수익</h2>
+      <p>${esc(profitPeriodText(calc.month, calc.bounds))} · 판매 ${n0(calc.sales.length)}건 · ${n0(calc.saleQty)}장</p>
+    </div>
+    <button type="button" class="bpd-gear" data-bank-profit-settings aria-label="수익 설정">${profitIcon.gear}</button>
+  </div>
+  <div class="bpd-flow">
+    ${bankProfitLine('매출', calc.supply, { key: true })}
+    ${bankProfitLine('원가', calc.cost, { minus: true, sub: calc.settings.costPath === 'b' ? '매입 전표 역산' : '상품 원가 × 판매 수량' })}
+    ${bankProfitLine('공동지출', calc.shared, { minus: true, sub: sharedNote, action: '<button type="button" class="bpd-link" data-bank-profit-shared>수정</button>' })}
+    ${bankProfitLine('세금', calc.tax, { minus: true, sub: `전체 이익의 ${tRate}` })}
+    ${bankProfitLine('직원월급', calc.designer, { minus: true, sub: `디자이너 ${dRate} 몫` })}
+    <div class="bpd-vat">
+      <div class="bpd-vat-line"><span>부가세 <i>참고</i></span><b>${won(calc.vat)}</b></div>
+      <p>손익에서 빼지 않습니다 · 현금 유출 예상액</p>
+    </div>
+    <button type="button" class="bpd-remain${cashOpen ? ' is-open' : ''}${calc.owner < 0 ? ' is-neg' : ''}" data-bank-profit-step="${cashOpen ? 1 : 2}">
+      <span class="bpd-remain-label">남은 금액 <i>내 ${oRate} 몫</i></span>
+      <strong>${profitAmount(calc.owner)}</strong>
+      <span class="bpd-remain-hint">${cashOpen ? '접기 ▴' : '눌러서 유동현금 보기 ▾'}</span>
+    </button>
+    ${cashOpen ? `<div class="bpd-cash">
+      ${bankProfitLine('남은 금액', calc.owner, {})}
+      ${bankProfitLine('리스료', calc.lease, { minus: true, sub: `현금 실출금 · 세금계산서 ${won(PROFIT_LEASE_INVOICE)} − 전기차 보조금 분할 ${won(PROFIT_LEASE_INVOICE - calc.lease)}` })}
+      ${bankProfitLine('카드값', calc.card, { minus: true, sub: '사업자 카드 월 평균' })}
+      <div class="bpd-net${calc.net < 0 ? ' is-neg' : ''}">
+        <span>= 유동현금${calc.deficit ? ' <i>적자</i>' : ''}</span>
+        <strong>${profitAmount(calc.net)}</strong>
+      </div>
+    </div>` : ''}
+  </div>
+  <div class="bpd-actions">
+    <button type="button" class="btn-ghost btn-inline" data-bank-profit-shared>공동지출 수정</button>
+    <button type="button" class="btn-ghost btn-inline" data-bank-profit-settings>수익 설정</button>
+  </div>
+  <p class="bpd-note">부가세는 손익이 아니라 현금 유출입니다. 리스료·카드값은 디자이너와 나누지 않고 대표님 몫에서만 뺍니다.</p>`;
+}
+
+async function renderBankProfit(view, force) {
+  const month = BANK_PROFIT_VIEW.month;
+  if (!view.innerHTML) view.innerHTML = skeletonList(3);
+  let calc;
+  try {
+    calc = await bankProfitCalc(month, force);
+  } catch (err) {
+    view.innerHTML = errorHTML(err, '수익 계산을 불러오지 못했습니다');
+    return;
+  }
+  view.innerHTML = bankProfitDrillHtml(calc, BANK_PROFIT_VIEW.step);
+}
+
+/* 메모 접기/펼치기 */
+function bankToggleMemo(node) {
+  const card = node.closest('.item-card');
+  const block = (card && card.querySelector('.item-memo')) || (node.classList.contains('item-memo') ? node : null);
+  if (!block) return;
+  const open = block.classList.toggle('is-open');
+  if (card) {
+    card.classList.toggle('is-memo-open', open);
+    const more = card.querySelector('.item-memo-more');
+    if (more) more.textContent = open ? '접기' : '메모 더보기';
+  }
+}
+
+/* 입출금 화면 클릭 — 메모 펼치기·수익 드릴다운 (app.js 위임보다 먼저 잡는다) */
+async function bankHandleViewClick(e) {
+  const memoNode = e.target.closest('[data-bank-memo], [data-bank-memo-card]');
+  if (memoNode) {
+    e.preventDefault();
+    e.stopPropagation();
+    bankToggleMemo(memoNode);
+    return;
+  }
+
+  const open = e.target.closest('[data-bank-profit-open]');
+  if (open) {
+    e.stopPropagation();
+    BANK_PROFIT_VIEW.month = open.dataset.bankProfitOpen || '';
+    BANK_PROFIT_VIEW.step = 1;
+    await renderBank(document.getElementById('view'), false);
+    window.scrollTo(0, 0);
+    return;
+  }
+
+  if (e.target.closest('[data-bank-profit-back]')) {
+    e.stopPropagation();
+    BANK_PROFIT_VIEW.month = '';
+    BANK_PROFIT_VIEW.step = 1;
+    await renderBank(document.getElementById('view'), false);
+    window.scrollTo(0, 0);
+    return;
+  }
+
+  const stepBtn = e.target.closest('[data-bank-profit-step]');
+  if (stepBtn) {
+    e.stopPropagation();
+    BANK_PROFIT_VIEW.step = Number(stepBtn.dataset.bankProfitStep) === 2 ? 2 : 1;
+    await renderBank(document.getElementById('view'), false);
+    if (BANK_PROFIT_VIEW.step === 2) {
+      const cash = document.querySelector('.bpd-cash');
+      if (cash && cash.scrollIntoView) cash.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
+    return;
+  }
+
+  if (e.target.closest('[data-bank-profit-settings]')) {
+    e.stopPropagation();
+    openProfitSettings(() => { renderBank(document.getElementById('view'), false); });
+    return;
+  }
+
+  if (e.target.closest('[data-bank-profit-shared]')) {
+    e.stopPropagation();
+    openProfitShared(BANK_PROFIT_VIEW.month, () => { renderBank(document.getElementById('view'), false); });
+  }
+}
+
+const bankViewNode = document.getElementById('view');
+if (bankViewNode) {
+  bankViewNode.addEventListener('click', (e) => { bankHandleViewClick(e).catch(() => {}); }, true);
 }
 
 function bankCopySql() {
