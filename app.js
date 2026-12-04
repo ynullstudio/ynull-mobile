@@ -1150,16 +1150,31 @@ async function openSlip(id) {
           .order('id', { ascending: true });
         if (error) throw error;
         const items = rows || [];
-        if (!items.length) {
-          box.innerHTML = emptyHTML('연결된 품목이 없습니다');
-          return;
-        }
-        const qty = items.reduce((a, r) => a + (num(r.qty) || 0), 0);
-        const amount = items.reduce((a, r) => a + (num(r.amount) || 0), 0);
-        box.innerHTML = `
+        let html = '';
+        if (items.length) {
+          const qty = items.reduce((a, r) => a + (num(r.qty) || 0), 0);
+          const amount = items.reduce((a, r) => a + (num(r.amount) || 0), 0);
+          html = `
           <div class="sheet-section-title"><span>품목 내역</span><span class="count">${n0(items.length)}건 · ${n0(qty)}장</span></div>
           <div class="line-list">${items.map(itemLine).join('')}</div>
           <div class="total-row"><span>합계</span><b class="${amount < 0 ? 'neg' : ''}">${won(amount)}</b></div>`;
+        }
+        // 매입처 지급 전표: 이 지급으로 갚은 매입 전표와 그 세부 내역 (데스크탑 영수증 아래 '지급 내역'과 같음)
+        if (slip.kind === '매입' && (num(slip.payment) || 0) > 0) {
+          const [partner, pslips] = await Promise.all([partnerById(slip.partner_id), fetchPartnerSlips(slip.partner_id)]);
+          const groups = await paidForLines(slip.id, partner, pslips);
+          if (groups.length) {
+            html += `<div class="sheet-section-title" style="margin-top:14px"><span>지급 내역</span><span class="count">이 지급으로 갚은 매입</span></div>
+            ${groups.map(([head, lines, use, whole, gid]) => `<div class="card" style="margin-bottom:8px"${gid ? ` data-push-slip="${gid}"` : ''}>
+              <div style="font-weight:700;font-size:13.5px;margin-bottom:4px">${esc(head)}</div>
+              ${lines.map(([name, price, qty, amount]) => `<div class="line-sub" style="display:flex;gap:6px">
+                <span style="flex:1">${esc(name)}${qty || price ? ` · ${n0(qty)} × ${won(price)}` : ''}</span>
+                <span class="line-amount${amount < 0 ? ' neg' : ''}">${won(amount)}</span></div>`).join('')}
+              <div class="total-row"><span>${use === whole ? '이번 지급' : `이번 지급 (전표 ${won(whole)} 중)`}</span><b>${won(use)}</b></div>
+            </div>`).join('')}`;
+          }
+        }
+        box.innerHTML = html || emptyHTML('연결된 품목이 없습니다');
       } catch (err) {
         box.innerHTML = `<p class="muted" style="font-size:13px">품목을 불러오지 못했습니다: ${esc(err.message || err)}</p>`;
       }
@@ -2462,6 +2477,71 @@ function partnerBalance(partner, slips, before) {
   return b;
 }
 
+/* 지급(입금) 전표가 어느 매입(판매) 전표를 갚았는지 — 데스크탑 DB.payment_allocation 과 같은 선입선출.
+   slips: 그 거래처 전표 전체(날짜·번호 순). 돌려줌: { got: [[전표 또는 null=이월, 이번에 갚은 금액, 그 전표 금액]], extra } */
+function paymentAllocation(sid, partner, slips) {
+  const me = slips.find((r) => String(r.id) === String(sid));
+  if (!me || !(num(me.payment) > 0)) return { got: [], extra: 0 };
+  const opening = shownBalance(partner ? partner.kind : '', num(partner && partner.opening) || 0);
+  const owed = [];
+  const credit = [];
+  const got = [];
+  if (opening > 0) owed.push([null, opening, opening]);
+  else if (opening < 0) credit.push([null, -opening]);
+  const match = (row, whole, payId, amount) => { if (String(payId) === String(sid)) got.push([row, amount, whole]); };
+  slips.filter((r) => r.kind === me.kind).forEach((r) => {
+    const charge = (num(r.total) || 0) + (num(r.vat) || 0) - (num(r.discount) || 0);
+    if (charge > 0) {
+      let left = charge;
+      while (left > 0 && credit.length) {
+        const c = credit[0];
+        const use = Math.min(left, c[1]);
+        match(r, charge, c[0], use);
+        c[1] -= use;
+        left -= use;
+        if (c[1] === 0) credit.shift();
+      }
+      if (left > 0) owed.push([r, left, charge]);
+    } else if (charge < 0) {
+      credit.push([null, -charge]);
+    }
+    let pay = num(r.payment) || 0;
+    while (pay > 0 && owed.length) {
+      const o = owed[0];
+      const use = Math.min(pay, o[1]);
+      match(o[0], o[2], r.id, use);
+      o[1] -= use;
+      pay -= use;
+      if (o[1] === 0) owed.shift();
+    }
+    if (pay > 0) credit.push([r.id, pay]);
+  });
+  const extra = credit.filter((c) => String(c[0]) === String(sid)).reduce((t, c) => t + c[1], 0);
+  return { got, extra };
+}
+
+/* 매입처 지급 전표: 이 지급으로 갚은 매입 전표와 그 세부 내역 — 데스크탑 App.paid_for_lines.
+   [[제목, [[품명, 단가, 수량, 금액]...], 이번에 갚은 금액, 그 전표 금액, 전표 id]] */
+async function paidForLines(sid, partner, slips) {
+  const { got, extra } = paymentAllocation(sid, partner, slips);
+  const ids = got.filter((g) => g[0]).map((g) => g[0].id);
+  const items = new Map();
+  for (const part of chunk(ids, 150)) {
+    const rows = await fetchAll('slip_items', (q) => q.select('*').in('slip_id', part).order('id', { ascending: true }));
+    rows.forEach((r) => { if (!items.has(r.slip_id)) items.set(r.slip_id, []); items.get(r.slip_id).push(r); });
+  }
+  const out = got.map(([r, use, whole]) => {
+    if (!r) return ['이월 미지급', [], use, whole, null];
+    const head = `No.${r.id}  ${dateLabel(r.date)}${nonEmpty(r.memo) ? `  ${r.memo}` : ''}`;
+    const lines = (items.get(r.id) || []).map((i) => [itemTitle(i), num(i.price) || 0, num(i.qty) || 0, num(i.amount) || 0]);
+    if (num(r.vat)) lines.push(['부가세', 0, 0, num(r.vat)]);
+    if (num(r.discount)) lines.push(['할인', 0, 0, -num(r.discount)]);
+    return [head, lines, use, whole, r.id];
+  });
+  if (extra > 0) out.push(['미리 지급 (아직 매입 없음)', [], extra, extra, null]);
+  return out;
+}
+
 /* 전표 줄 요약 (판매 금액 / 반품 금액 / 수량) — 데스크탑 DB.slips 의 plus_amt·minus_amt·qty */
 async function slipLineSums(ids) {
   const m = new Map();
@@ -2545,18 +2625,22 @@ async function receiptData(sid) {
   totals.push(['합계', total + vat, true]);
   totals.push([payWord, num(s.payment) || 0, false]);
   if (num(s.discount)) totals.push(['할인', num(s.discount), false]);
+  const payOnly = buy && !items.length && !total && !vat && (num(s.payment) || 0) > 0;
+  const shownTotals = payOnly ? totals.filter((t) => t[0] === payWord || t[0] === '할인') : totals;
+  const paidFor = buy && (num(s.payment) || 0) > 0 ? await paidForLines(sid, partner, pslips) : [];
   return {
     ...company,
     sid,
-    title: buy ? '매 입 전 표' : '영 수 증',
+    title: payOnly ? '지 급 전 표' : buy ? '매 입 전 표' : '영 수 증',
     sub: buy ? '' : '(공급받는자)',
     partner: pname,
     stamp: `No.${sid}   ${dateLabel(s.date)} ${s.time || ''}`.trimEnd(),
     user: s.created_by || '',
     memo: s.memo || '',
     items: items.map((i) => [itemTitle(i), num(i.price) || 0, q(i), a(i)]),
-    totals,
+    totals: shownTotals,
     balance: [['전  잔', shownBalance(pkind, prev), false], ['당  잔', shownBalance(pkind, next), true]],
+    paid_for: paidFor,
     file_stem: `${s.date}_${sid}_${safeName(pname)}`,
   };
 }
@@ -2608,6 +2692,7 @@ async function renderReceiptImage(d, scale) {
   // 웹 글꼴(프리텐다드)은 쓰는 글자만 내려받으므로 그리기 전에 미리 불러 둔다
   const allText = [d.title, d.sub, d.partner, d.stamp, d.user, d.memo, d.company, ...(d.head || []), ...(d.notes || []),
     ...d.items.map((i) => i[0]), ...d.totals.map((t) => t[0]), ...(d.balance || []).map((t) => t[0]),
+    ...(d.paid_for || []).flatMap((g) => [g[0], ...g[1].map((l) => l[0])]), '지급내역이번갚은매입전표중×()',
     '품명단가수량금액귀하입력비고0123456789,-* ·'].join('');
   if (document.fonts && document.fonts.load) {
     try { await Promise.all([document.fonts.load(fBody.css, allText), document.fonts.load(fBold.css, allText)]); } catch (e) { /* 기본 글꼴 */ }
@@ -2673,10 +2758,12 @@ async function renderReceiptImage(d, scale) {
     const colAmt = W - pad;
     const colQty = W - pad - 170;
     const colPrice = W - pad - 250;
-    text('품명', pad, fSmall);
-    [[colPrice, '단가'], [colQty, '수량'], [colAmt, '금액']].forEach(([x, t]) => text(t, x - measure(t, fSmall), fSmall));
-    y += fSmall.size + 4;
-    rule(false, 8);
+    if (d.items.length) { // 입금·지급만 한 전표는 품명 머리줄을 안 그림
+      text('품명', pad, fSmall);
+      [[colPrice, '단가'], [colQty, '수량'], [colAmt, '금액']].forEach(([x, t]) => text(t, x - measure(t, fSmall), fSmall));
+      y += fSmall.size + 4;
+      rule(false, 8);
+    }
     d.items.forEach(([name, price, qty, amount]) => {
       const color = qty < 0 ? '#C62828' : '#000';
       wrap(name, fBold, W - 2 * pad).forEach((ln) => { text(ln, pad, fBold, color); y += fBold.size + 6; });
@@ -2688,6 +2775,25 @@ async function renderReceiptImage(d, scale) {
     if (d.balance && d.balance.length) {
       rule(false, 10);
       d.balance.forEach(([label, value, big]) => row(label, fmtInt(value), big ? fBig : fBody));
+    }
+    const paid = d.paid_for || [];
+    if (paid.length) {
+      rule(false, 12);
+      center('지급 내역 (이 지급으로 갚은 매입)', fBold, 6);
+      paid.forEach(([head, lines, use, whole]) => {
+        rule(true, 8);
+        wrap(head, fBold, W - 2 * pad).forEach((ln) => { text(ln, pad, fBold); y += fBold.size + 6; });
+        lines.forEach(([name, price, qty, amount]) => {
+          const color = amount < 0 ? '#C62828' : '#333333';
+          const label = qty || price ? `${name}  ${fmtInt(qty)} × ${fmtInt(price)}` : name;
+          wrap(label, fSmall, W - 2 * pad - 130).forEach((ln, i) => {
+            text(ln, pad + 12, fSmall, color);
+            if (i === 0) { const t = fmtInt(amount); text(t, W - pad - measure(t, fSmall), fSmall, color); }
+            y += fSmall.size + 5;
+          });
+        });
+        row(use === whole ? '이번 지급' : `이번 지급 (전표 ${fmtInt(whole)} 중)`, fmtInt(use), fBody);
+      });
     }
     if (d.notes && d.notes.length) {
       rule(true, 12);
