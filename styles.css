@@ -1588,3 +1588,15 @@ details.more[open] > summary::after { content: "▴"; }
 .pnl-detail-name { font-weight: 650; min-width: 0; }
 .pnl-detail-sub { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .pnl-detail-amount { font-size: 14px; font-weight: 720; font-variant-numeric: tabular-nums; }
+
+.pnl-hero-warn {
+  position: relative;
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: rgba(251, 113, 133, 0.16);
+  border: 1px solid rgba(251, 113, 133, 0.28);
+  color: #ffc7cf;
+  font-size: 11.5px;
+  line-height: 1.45;
+}

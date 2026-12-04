@@ -414,7 +414,8 @@ function profitCalc(month, ctx) {
 
   const margin = supply - cost;
   const totalProfit = margin - shared;
-  const tax = Math.round(totalProfit * (settings.taxRate / 100));
+  /* 이익이 없으면 세금은 0 (음수 이익에 세금을 더해 주지 않음) */
+  const tax = totalProfit > 0 ? Math.round(totalProfit * (settings.taxRate / 100)) : 0;
   const opProfit = totalProfit - tax - vat;
   const designer = Math.round(opProfit * (settings.designerRate / 100));
   const owner = opProfit - designer;
@@ -479,6 +480,9 @@ const profitAmount = (v, forceSign) => {
   return forceSign ? `+${body}` : body;
 };
 
+/* 금액이 작으면 정확히, 크면 만·억 단위로 */
+const profitShort = (v) => (Math.abs(Number(v) || 0) >= 10000000 ? wonShort(v) : won(v));
+
 function profitTone(v) {
   return Number(v) < 0 ? ' is-neg' : '';
 }
@@ -498,10 +502,14 @@ function profitMonthBar(calc, months, month) {
 }
 
 function profitHero(calc) {
-  const { owner, opProfit, designer, rate, supply, margin, shared } = calc;
+  const { owner, opProfit, settings, supply, margin, shared } = calc;
+  const oRate = profitPctText(100 - settings.designerRate, 0);
   const note = opProfit === 0
     ? '영업이익이 0원이라 나눌 금액이 없습니다'
-    : `영업이익 ${profitAmount(opProfit)} × ${profitPctText(100 - rate.designer)}`;
+    : `영업이익 ${profitAmount(opProfit)} × ${oRate}`;
+  const negWarn = calc.negativeSlips.length
+    ? `<p class="pnl-hero-warn">역마진 전표 ${n0(calc.negativeSlips.length)}건 포함 — 아래 원가 산정을 확인해 주세요.</p>`
+    : '';
   return `<section class="pnl-hero${profitTone(owner)}">
     <div class="pnl-hero-top">
       <span class="pnl-eyebrow">${esc(profitMonthLabel(calc.month))} · 대표님 순수익</span>
@@ -509,10 +517,11 @@ function profitHero(calc) {
     </div>
     <strong class="pnl-net">${profitAmount(owner)}</strong>
     <p class="pnl-hero-note">${note}</p>
+    ${negWarn}
     <div class="pnl-hero-grid">
-      <div><span>매출</span><b>${wonShort(supply)}</b></div>
-      <div><span>마진</span><b>${wonShort(margin)}</b></div>
-      <div><span>공동 지출</span><b>${wonShort(shared)}</b></div>
+      <div><span>매출</span><b>${profitShort(supply)}</b></div>
+      <div><span>마진</span><b>${profitShort(margin)}</b></div>
+      <div><span>공동 지출</span><b>${profitShort(shared)}</b></div>
     </div>
   </section>`;
 }
@@ -525,6 +534,7 @@ function profitRowHtml(row, calc) {
   const action = row.action
     ? `<button type="button" class="pnl-link" data-profit-${row.action}>상세</button>`
     : '';
+  const hint = row.hint ? `<p class="pnl-hint">${row.hint}</p>` : '';
   let sub = '';
   if (row.expandable && PROFIT_STATE.sharedOpen) {
     sub = `<div class="pnl-sub">${PROFIT_SHARED_ROWS.map((it) => `
@@ -539,6 +549,7 @@ function profitRowHtml(row, calc) {
       <span class="pnl-amounts"><span class="pnl-amount">${amount}</span>${toggle}${action}</span>
     </div>
     ${row.note ? `<p class="pnl-note">${row.note}</p>` : ''}
+    ${hint}
     ${sub}
   </div>`;
 }
@@ -572,6 +583,7 @@ function profitRows(calc) {
       value: -calc.shared,
       note: sharedNote,
       expandable: true,
+      hint: '디자이너와 공동 부담(마진에서 먼저 공제 → 65:35로 간접 분담)',
     },
     {
       label: '전체 이익',
@@ -582,7 +594,9 @@ function profitRows(calc) {
     {
       label: `세금 (전체 이익의 ${profitPctText(settings.taxRate, settings.taxRate % 1 ? 1 : 0)})`,
       value: -calc.tax,
-      note: `전체 이익 × ${profitPctText(settings.taxRate, settings.taxRate % 1 ? 1 : 0)} · 소득세 추정`,
+      note: calc.totalProfit > 0
+        ? `전체 이익 × ${profitPctText(settings.taxRate, settings.taxRate % 1 ? 1 : 0)} · 소득세 추정`
+        : '이익이 없어 0원',
     },
     {
       label: '부가세',
@@ -599,7 +613,7 @@ function profitRows(calc) {
     },
     {
       label: `디자이너 몫 (${dRate})`,
-      value: -calc.designer,
+      value: calc.designer,
       note: `영업이익 × ${dRate}`,
     },
     {
@@ -610,10 +624,6 @@ function profitRows(calc) {
     },
   ];
   return rows.map((row) => profitRowHtml(row, calc)).join('');
-}
-
-function profitSharedHint() {
-  return `<p class="pnl-hint">디자이너와 공동 부담(마진에서 먼저 공제 → 65:35로 간접 분담)</p>`;
 }
 
 function profitCostCard(calc) {
@@ -657,7 +667,7 @@ function profitVatCard(calc) {
     <div class="section-head" style="margin:0 0 9px"><h2>부가세</h2><span class="count">${esc(settings.vatType)}과세 ${settings.vatType === '간이' ? '· 간이 계산' : ''}</span></div>
     <div class="stat-row"><span class="k">매출세액</span><span class="v">${won(calc.vatOut)}</span></div>
     <div class="stat-row"><span class="k">매입세액</span><span class="v">${won(calc.vatIn)}</span></div>
-    <div class="stat-row"><span class="k">${payLabel}</span><span class="v${calc.vat < 0 ? ' pnl-ok-text' : ''}">${profitAmount(-calc.vat)}</span></div>
+    <div class="stat-row"><span class="k">${payLabel}</span><span class="v${calc.vat < 0 ? ' pnl-ok-text' : ''}">${won(calc.vat)}</span></div>
     ${calc.vatEstimated ? '<p class="pnl-note">부가세 필드가 비어 있거나 간이과세 기준이라 <b>추정</b>입니다.</p>' : ''}
     ${calc.vatInZero ? `<p class="pnl-note">매입세액 0원 매입 전표 ${n0(calc.vatInZero)}건 — 세금계산서를 받으면 부가세가 줄어 순수익이 늘어납니다.</p>` : ''}
     <p class="pnl-note">부가세 신고는 분기 기준입니다. 이 금액은 월 단위 참고값입니다.</p>
@@ -706,7 +716,6 @@ async function renderProfit(force) {
     ${profitHero(calc)}
     <div class="card pnl-card pnl-pnl">
       ${profitRows(calc)}
-      ${profitSharedHint()}
     </div>
     ${hasSales ? '' : `<div class="pnl-empty">${esc(profitMonthLabel(month))}에는 아직 판매 전표가 없습니다. 월을 바꾸거나 전표를 등록해 주세요.</div>`}
     ${profitCostCard(calc)}
@@ -838,7 +847,7 @@ function openProfitVat(calc) {
         <div><span class="k">매출세액</span><span class="v">${won(calc.vatOut)}</span></div>
         <div><span class="k">매입세액</span><span class="v">${won(calc.vatIn)}</span></div>
       </div>
-      <div class="pnl-subtotal"><span>${calc.vat < 0 ? '환급 예상' : '납부 예상'}</span><b>${profitAmount(-calc.vat)}</b></div>
+      <div class="pnl-subtotal"><span>${calc.vat < 0 ? '환급 예상' : '납부 예상'}</span><b>${won(calc.vat)}</b></div>
       <div class="sheet-section-title"><span>전표별</span><span class="count">${n0(calc.vatRows.length)}건</span></div>
       <div class="pnl-detail">${rows || emptyHTML('전표가 없습니다')}</div>
       ${calc.vatRows.length > 80 ? '<p class="note">최근 80건만 표시했습니다.</p>' : ''}
@@ -993,8 +1002,8 @@ async function profitHomeCard(force) {
   node.innerHTML = `<button type="button" class="pnl-home" data-goto="profit">
     <span class="pnl-home-top"><span class="pnl-home-eyebrow">대표님 순수익 <i>${esc(label)}</i></span>${profitIcon.chevron}</span>
     <span class="pnl-home-net${profitTone(calc.owner)}">${profitAmount(calc.owner)}</span>
-    <span class="pnl-home-sub">매출 ${wonShort(calc.supply)} · 마진 ${wonShort(calc.margin)} · 영업이익 ${wonShort(calc.opProfit)}</span>
-    <span class="pnl-home-sub muted">공동 지출 ${wonShort(calc.shared)} · 디자이너 몫 ${wonShort(calc.designer)}</span>
+    <span class="pnl-home-sub">매출 ${profitShort(calc.supply)} · 마진 ${profitShort(calc.margin)} · 영업이익 ${profitShort(calc.opProfit)}</span>
+    <span class="pnl-home-sub muted">공동 지출 ${profitShort(calc.shared)} · 디자이너 몫 ${profitShort(calc.designer)}</span>
   </button>`;
   const tiles = view.querySelector('.tiles');
   view.insertBefore(node, tiles);
