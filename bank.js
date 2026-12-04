@@ -685,6 +685,12 @@ function bankToggleMemo(node) {
 
 /* 입출금 화면 클릭 — 메모 펼치기·수익 드릴다운 (app.js 위임보다 먼저 잡는다) */
 async function bankHandleViewClick(e) {
+  /* 탭·세그를 옮기면 수익 상세에서 빠져나온다 */
+  if (e.target.closest('[data-seg-value], [data-tab]') && BANK_PROFIT_VIEW.month) {
+    BANK_PROFIT_VIEW.month = '';
+    BANK_PROFIT_VIEW.step = 1;
+  }
+
   const memoNode = e.target.closest('[data-bank-memo], [data-bank-memo-card]');
   if (memoNode) {
     e.preventDefault();
