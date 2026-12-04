@@ -424,7 +424,8 @@ function profitCalc(month, ctx) {
       const back = kindOf(slip) === '반품';
       const total = back ? -Math.abs(Number(slip.total) || 0) : Number(slip.total) || 0;
       const vat = num(slip.vat);
-      if (vat === null) {
+      /* 값이 없거나, 금액이 있는데 0으로 비어 있으면 10%로 추정 */
+      if (vat === null || (vat === 0 && Math.abs(total) > 0)) {
         vatEstimated = true;
         vatOut += calcVat(total);
       } else {
@@ -473,7 +474,8 @@ function profitCalc(month, ctx) {
   const sharedCalc = profitSharedCalc(ctx.shared || profitSharedOf(month), settings);
   const shared = sharedCalc.totalSupply;
   const vatInSlips = vatIn;
-  vatIn += sharedCalc.deductible;
+  /* 간이과세는 매입세액을 공제하지 않으므로 공동 지출 부가세도 더하지 않습니다 */
+  if (settings.vatType !== '간이') vatIn += sharedCalc.deductible;
   const vat = vatOut - vatIn;
 
   const margin = supply - cost;
@@ -983,9 +985,9 @@ function openProfitVat(calc) {
       </div>
       <div class="pnl-subtotal"><span>${calc.vat < 0 ? '환급 예상' : '납부 예상'}</span><b>${won(calc.vat)}</b></div>
       <div class="sheet-section-title"><span>전표별</span><span class="count">${n0(calc.vatRows.length)}건</span></div>
-      <div class="pnl-detail">${rows || emptyHTML('전표가 없습니다')}</div>
+      <div class="pnl-detail">${rows || emptyHTML(calc.settings.vatType === '간이' ? '간이과세는 전표별 매입세액을 쓰지 않습니다' : '전표가 없습니다')}</div>
       ${calc.vatRows.length > 80 ? '<p class="note">최근 80건만 표시했습니다.</p>' : ''}
-      <p class="note">전표에 부가세가 비어 있으면 공급가의 10%로 계산해 추정으로 표시합니다.</p>`,
+      <p class="note">전표에 부가세가 비어 있거나 0원이면 공급가의 10%로 계산해 추정으로 표시합니다.</p>`,
   };
   presentSheet(view);
 }
@@ -1160,22 +1162,3 @@ document.getElementById('sheet-body')?.addEventListener('click', (e) => {
 });
 document.getElementById('sheet-body')?.addEventListener('input', profitHandleInput);
 document.getElementById('sheet-body')?.addEventListener('change', profitHandleInput);
-
-/* 미리보기/테스트용 (배포 화면에서는 쓰지 않음) */
-function profitPreviewBoot() {
-  if (!document.querySelector('[data-tab="profit"]')) {
-    const nav = document.querySelector('.tabbar');
-    if (nav) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'tab';
-      btn.dataset.tab = 'profit';
-      btn.setAttribute('role', 'tab');
-      btn.setAttribute('aria-selected', 'false');
-      btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15l4-5 3 3 5-6"/></svg><span>수익</span>';
-      btn.addEventListener('click', () => switchTab('profit'));
-      nav.appendChild(btn);
-    }
-  }
-  switchTab('profit', true);
-}
