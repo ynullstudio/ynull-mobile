@@ -1351,15 +1351,29 @@ async function profitOwnerCheck(force) {
   const uid = (state.session && state.session.user && state.session.user.id) || null;
   if (!force && PROFIT_GATE.checked && PROFIT_GATE.uid === uid) return PROFIT_GATE.owner;
   let owner = false;
+  let settled = false; // RPC 가 답을 줬는지(네트워크 오류면 다음 렌더에 다시 확인)
   try {
-    if (typeof bankCheckAccess === 'function') {
-      owner = (await bankCheckAccess(true)) === true;
-    } else if (typeof sb !== 'undefined' && sb && typeof sb.rpc === 'function') {
-      const { data } = await sb.rpc('ypos_bank_owner');
-      owner = data === true;
+    if (typeof sb !== 'undefined' && sb && typeof sb.rpc === 'function') {
+      const { data, error } = await sb.rpc('ypos_bank_owner');
+      if (!error) {
+        owner = data === true;
+        settled = true;
+      } else if (isMissingFunction(error)) {
+        owner = false; // SQL 미적용 — 아직 대표 확인 불가
+        settled = true;
+      }
+    } else if (typeof bankCheckAccess === 'function') {
+      const v = await bankCheckAccess(true);
+      owner = v === true;
+      settled = v === true || v === false || v === 'missing';
     }
   } catch (err) {
     owner = false;
+  }
+  if (!settled) {
+    PROFIT_GATE.owner = false;
+    profitApplyOwnerUI(false);
+    return false;
   }
   PROFIT_GATE.owner = owner;
   PROFIT_GATE.checked = true;
