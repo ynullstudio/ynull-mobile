@@ -575,8 +575,15 @@ function profitHero(calc) {
   const note = opProfit === 0
     ? '영업이익이 0원이라 나눌 금액이 없습니다'
     : `영업이익 ${profitAmount(opProfit)} × ${oRate}`;
-  const negWarn = calc.negativeSlips.length
-    ? `<p class="pnl-hero-warn">역마진 전표 ${n0(calc.negativeSlips.length)}건 포함 — 아래 원가 산정을 확인해 주세요.</p>`
+  const warnLines = [];
+  if (calc.negativeSlips.length) {
+    warnLines.push(`역마진 전표 ${n0(calc.negativeSlips.length)}건 포함 — 아래 원가 산정을 확인해 주세요.`);
+  }
+  if (calc.rate.amountCovered < 60) {
+    warnLines.push(`원가 반영 ${profitPctText(calc.rate.amountCovered)} — 원가 미입력분이 커서 마진·순수익이 실제보다 큽니다.`);
+  }
+  const negWarn = warnLines.length
+    ? `<p class="pnl-hero-warn">${warnLines.map(esc).join('<br />')}</p>`
     : '';
   return `<section class="pnl-hero${profitTone(owner)}">
     <div class="pnl-hero-top">
@@ -1124,7 +1131,7 @@ async function profitHomeCard(force) {
   const node = document.createElement('div');
   node.className = 'pnl-homewrap';
   node.innerHTML = `<button type="button" class="pnl-home" data-goto="profit">
-    <span class="pnl-home-top"><span class="pnl-home-eyebrow">대표님 순수익 <i>${esc(label)}</i></span>${profitIcon.chevron}</span>
+    <span class="pnl-home-top"><span class="pnl-home-eyebrow">대표님 순수익 <i>${esc(label)}</i>${calc.deficit ? '<em class="pnl-deficit">적자</em>' : ''}</span>${profitIcon.chevron}</span>
     <span class="pnl-home-net${profitTone(calc.owner)}">${profitAmount(calc.owner)}</span>
     <span class="pnl-home-sub">매출 ${profitShort(calc.supply)} · 마진 ${profitShort(calc.margin)} · 영업이익 ${profitShort(calc.opProfit)}</span>
     <span class="pnl-home-sub muted">공동 지출 ${profitShort(calc.shared)} · 디자이너 몫 ${profitShort(calc.designer)}</span>
