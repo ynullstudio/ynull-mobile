@@ -80,12 +80,31 @@ function profitSaveSettings(patch) {
   return next;
 }
 
+/* 공동 지출 기본값 — 2026-11 실측(대표님 확인)
+   월세는 부가세 포함 532,000 → 공급가 483,636 + 부가세 48,364
+   퀵·사입 화물비는 150,000 예상 (사입 화물비는 계산서 미발행) */
+const PROFIT_SHARED_DEFAULTS = {
+  quick: { amount: 150000, vatIncluded: false, invoice: true },
+  freight: { amount: 150000, vatIncluded: false, invoice: false },
+  rent: { amount: 532000, vatIncluded: true, invoice: true },
+};
+
+function profitSharedItem(raw, fallback) {
+  if (typeof raw === 'number') return { amount: Math.max(0, Math.round(raw)), vatIncluded: false, invoice: true };
+  const src = raw && typeof raw === 'object' ? raw : fallback;
+  return {
+    amount: Math.max(0, Math.round(Number(src.amount) || 0)),
+    vatIncluded: src.vatIncluded === true,
+    invoice: src.invoice !== false,
+  };
+}
+
 function profitSharedOf(month) {
   const all = profitRead(PROFIT_STORE.shared, {});
-  const row = (all && typeof all === 'object' && all[month]) || {};
+  const saved = (all && typeof all === 'object' && all[month]) || null;
   const out = {};
   PROFIT_SHARED_ROWS.forEach((it) => {
-    out[it.key] = Math.max(0, Math.round(Number(row[it.key]) || 0));
+    out[it.key] = profitSharedItem(saved ? saved[it.key] : null, PROFIT_SHARED_DEFAULTS[it.key]);
   });
   return out;
 }
@@ -95,11 +114,50 @@ function profitSaveShared(month, values) {
   const next = all && typeof all === 'object' ? all : {};
   const row = {};
   PROFIT_SHARED_ROWS.forEach((it) => {
-    row[it.key] = Math.max(0, Math.round(Number(values && values[it.key]) || 0));
+    const v = values && values[it.key];
+    row[it.key] = profitSharedItem(v, PROFIT_SHARED_DEFAULTS[it.key]);
   });
   next[month] = row;
   profitWrite(PROFIT_STORE.shared, next);
   return row;
+}
+
+/* 입력값 → 공급가·부가세 (부가세 포함이면 환산, 계산서 미발행이면 부가세 없음) */
+function profitSharedCalc(shared, settings) {
+  const rate = (settings.vatRate || 0) / 100;
+  const items = PROFIT_SHARED_ROWS.map((it) => {
+    const v = shared && shared[it.key] ? shared[it.key] : PROFIT_SHARED_DEFAULTS[it.key];
+    const amount = Math.max(0, Math.round(Number(v.amount) || 0));
+    const invoice = v.invoice !== false;
+    const vatIncluded = invoice && v.vatIncluded === true;
+    let supply = amount;
+    let vat = 0;
+    if (invoice) {
+      if (vatIncluded && rate > 0) {
+        supply = Math.round(amount / (1 + rate));
+        vat = amount - supply;
+      } else {
+        supply = amount;
+        vat = Math.round(amount * rate);
+      }
+    }
+    return {
+      key: it.key,
+      label: it.label,
+      hint: it.hint,
+      amount,
+      supply,
+      vat,
+      invoice,
+      vatIncluded,
+      deductible: invoice ? vat : 0,
+    };
+  });
+  return {
+    items,
+    totalSupply: items.reduce((a, x) => a + x.supply, 0),
+    deductible: items.reduce((a, x) => a + x.deductible, 0),
+  };
 }
 
 /* ── 월 계산 ────────────────────────────────────────────────── */
@@ -406,17 +464,20 @@ function profitCalc(month, ctx) {
 
   vatOut = Math.round(vatOut);
   vatIn = Math.round(vatIn);
-  const vat = vatOut - vatIn;
 
   /* 공동 지출 → 전체 이익 → 세금 → 영업이익 → 65:35 */
-  const sharedDetail = ctx.shared || profitSharedOf(month);
-  const shared = PROFIT_SHARED_ROWS.reduce((a, it) => a + (Number(sharedDetail[it.key]) || 0), 0);
+  const sharedCalc = profitSharedCalc(ctx.shared || profitSharedOf(month), settings);
+  const shared = sharedCalc.totalSupply;
+  const vatInSlips = vatIn;
+  vatIn += sharedCalc.deductible;
+  const vat = vatOut - vatIn;
 
   const margin = supply - cost;
   const totalProfit = margin - shared;
   /* 이익이 없으면 세금은 0 (음수 이익에 세금을 더해 주지 않음) */
   const tax = totalProfit > 0 ? Math.round(totalProfit * (settings.taxRate / 100)) : 0;
-  const opProfit = totalProfit - tax - vat;
+  const opProfit = totalProfit - tax - vat; // 적자여도 0으로 막지 않습니다
+  const deficit = opProfit < 0; // 영업이익 적자
   const designer = Math.round(opProfit * (settings.designerRate / 100));
   const owner = opProfit - designer;
 
@@ -441,11 +502,14 @@ function profitCalc(month, ctx) {
     uncovered,
     margin,
     shared,
-    sharedDetail,
+    sharedItems: sharedCalc.items,
+    sharedVat: sharedCalc.deductible,
     totalProfit,
     tax,
+    deficit,
     vatOut,
     vatIn,
+    vatInSlips,
     vat,
     vatEstimated,
     vatInZero,
@@ -516,7 +580,7 @@ function profitHero(calc) {
       <button type="button" class="pnl-gear" data-profit-settings aria-label="수익 설정">${profitIcon.gear}</button>
     </div>
     <strong class="pnl-net">${profitAmount(owner)}</strong>
-    <p class="pnl-hero-note">${note}</p>
+    <p class="pnl-hero-note">${note}${calc.deficit ? '<span class="pnl-deficit">영업이익 적자</span>' : ''}</p>
     ${negWarn}
     <div class="pnl-hero-grid">
       <div><span>매출</span><b>${profitShort(supply)}</b></div>
@@ -537,9 +601,10 @@ function profitRowHtml(row, calc) {
   const hint = row.hint ? `<p class="pnl-hint">${row.hint}</p>` : '';
   let sub = '';
   if (row.expandable && PROFIT_STATE.sharedOpen) {
-    sub = `<div class="pnl-sub">${PROFIT_SHARED_ROWS.map((it) => `
-      <div class="pnl-subrow"><span>${esc(it.label)}</span><b>${profitAmount(calc.sharedDetail[it.key])}</b></div>`).join('')}
+    sub = `<div class="pnl-sub">${calc.sharedItems.map((it) => `
+      <div class="pnl-subrow"><span>${esc(it.label)}${it.invoice ? '' : '<i class="pnl-mini">계산서 없음</i>'}</span><b>${profitAmount(it.supply)}</b></div>`).join('')}
       <div class="pnl-subrow is-total"><span>소계</span><b>${profitAmount(calc.shared)}</b></div>
+      ${calc.sharedVat ? `<div class="pnl-subrow"><span>공동 지출 매입세액</span><b>+${won(calc.sharedVat)}</b></div>` : ''}
       <button type="button" class="btn-ghost btn-inline pnl-subbtn" data-profit-shared-edit>공동 지출 입력 · 수정</button>
     </div>`;
   }
@@ -558,7 +623,7 @@ function profitRows(calc) {
   const { settings, rate } = calc;
   const dRate = profitPctText(settings.designerRate, settings.designerRate % 1 ? 1 : 0);
   const oRate = profitPctText(100 - settings.designerRate, (100 - settings.designerRate) % 1 ? 1 : 0);
-  const sharedNote = PROFIT_SHARED_ROWS.map((it) => `${it.label} ${wonShort(calc.sharedDetail[it.key])}`).join(' · ');
+  const sharedNote = calc.sharedItems.map((it) => `${it.label} ${profitShort(it.supply)}`).join(' · ') + (calc.sharedVat ? ` · 매입세액 +${profitShort(calc.sharedVat)}` : '');
   const pathNote = settings.costPath === 'b' ? '매입 전표 품목 평균단가' : '상품 원가 × 판매 수량';
   const rows = [
     {
@@ -575,7 +640,7 @@ function profitRows(calc) {
     {
       label: '마진',
       value: calc.margin,
-      note: `매출 ${wonShort(calc.supply)} − 원가 ${wonShort(calc.cost)} · 마진율 ${profitPctText(rate.margin)}`,
+      note: `매출 ${profitShort(calc.supply)} − 원가 ${profitShort(calc.cost)} · 마진율 ${profitPctText(rate.margin)}`,
       cls: 'is-key',
     },
     {
@@ -588,7 +653,7 @@ function profitRows(calc) {
     {
       label: '전체 이익',
       value: calc.totalProfit,
-      note: `마진 ${wonShort(calc.margin)} − 공동 지출 ${wonShort(calc.shared)}`,
+      note: `마진 ${profitShort(calc.margin)} − 공동 지출 ${profitShort(calc.shared)}`,
       cls: 'is-key',
     },
     {
@@ -601,15 +666,16 @@ function profitRows(calc) {
     {
       label: '부가세',
       value: -calc.vat,
-      note: `매출세액 ${won(calc.vatOut)} − 매입세액 ${won(calc.vatIn)}${calc.vatEstimated ? ' · 추정' : ''}${calc.vat < 0 ? ' · 환급 예상' : ''}`,
+      note: `매출세액 ${won(calc.vatOut)} − 매입세액 ${won(calc.vatIn)}${calc.sharedVat ? ` (전표 ${won(calc.vatInSlips)} + 공동 지출 ${won(calc.sharedVat)})` : ''}${calc.vatEstimated ? ' · 추정' : ''}${calc.vat < 0 ? ' · 환급 예상' : ''}`,
       action: 'vat',
       tag: calc.vatEstimated ? '<span class="pnl-tag">추정</span>' : '',
     },
     {
       label: '영업이익',
       value: calc.opProfit,
-      note: `전체 이익 ${wonShort(calc.totalProfit)} − 세금 ${wonShort(calc.tax)} − 부가세 ${wonShort(calc.vat)}`,
+      note: `전체 이익 ${profitShort(calc.totalProfit)} − 세금 ${profitShort(calc.tax)} − 부가세 ${profitShort(calc.vat)}`,
       cls: 'is-key',
+      tag: calc.deficit ? '<span class="pnl-tag is-danger">영업이익 적자</span>' : '',
     },
     {
       label: `디자이너 몫 (${dRate})`,
@@ -619,7 +685,7 @@ function profitRows(calc) {
     {
       label: `대표님 순수익 (${oRate})`,
       value: calc.owner,
-      note: `영업이익 ${wonShort(calc.opProfit)} − 디자이너 몫 ${wonShort(calc.designer)}`,
+      note: `영업이익 ${profitShort(calc.opProfit)} − 디자이너 몫 ${profitShort(calc.designer)}`,
       cls: 'is-net',
     },
   ];
@@ -633,10 +699,10 @@ function profitCostCard(calc) {
   const seg = (value, label) => `<button type="button" data-profit-path="${value}" class="${settings.costPath === value ? 'is-active' : ''}">${label}</button>`;
   const warn = [];
   if (calc.noItemCount) {
-    warn.push(`품목이 없는 판매 전표 ${n0(calc.noItemCount)}건(${wonShort(calc.noItemAmount)})은 원가를 잡을 수 없습니다.`);
+    warn.push(`품목이 없는 판매 전표 ${n0(calc.noItemCount)}건(${profitShort(calc.noItemAmount)})은 원가를 잡을 수 없습니다.`);
   }
   if (calc.missItems) {
-    warn.push(`원가 미입력 품목 ${n0(calc.missItems)}건(${wonShort(calc.missAmount)})은 원가 0으로 계산됩니다.`);
+    warn.push(`원가 미입력 품목 ${n0(calc.missItems)}건(${profitShort(calc.missAmount)})은 원가 0으로 계산됩니다.`);
   }
   if (missing) {
     warn.push('그만큼 마진·순수익이 실제보다 크게 보입니다.');
@@ -666,7 +732,8 @@ function profitVatCard(calc) {
   return `<div class="card pnl-card">
     <div class="section-head" style="margin:0 0 9px"><h2>부가세</h2><span class="count">${esc(settings.vatType)}과세 ${settings.vatType === '간이' ? '· 간이 계산' : ''}</span></div>
     <div class="stat-row"><span class="k">매출세액</span><span class="v">${won(calc.vatOut)}</span></div>
-    <div class="stat-row"><span class="k">매입세액</span><span class="v">${won(calc.vatIn)}</span></div>
+    <div class="stat-row"><span class="k">매입세액 (전표)</span><span class="v">${won(calc.vatInSlips)}</span></div>
+    ${calc.sharedVat ? `<div class="stat-row"><span class="k">매입세액 (공동 지출)</span><span class="v">${won(calc.sharedVat)}</span></div>` : ''}
     <div class="stat-row"><span class="k">${payLabel}</span><span class="v${calc.vat < 0 ? ' pnl-ok-text' : ''}">${won(calc.vat)}</span></div>
     ${calc.vatEstimated ? '<p class="pnl-note">부가세 필드가 비어 있거나 간이과세 기준이라 <b>추정</b>입니다.</p>' : ''}
     ${calc.vatInZero ? `<p class="pnl-note">매입세액 0원 매입 전표 ${n0(calc.vatInZero)}건 — 세금계산서를 받으면 부가세가 줄어 순수익이 늘어납니다.</p>` : ''}
@@ -725,26 +792,54 @@ async function renderProfit(force) {
 }
 
 /* ── 시트: 공동 지출 ─────────────────────────────────────────── */
-function openProfitShared(month) {
-  const m = month || PROFIT_STATE.month || profitMonthNow();
-  const values = profitSharedOf(m);
-  const total = PROFIT_SHARED_ROWS.reduce((a, it) => a + values[it.key], 0);
-  const rows = PROFIT_SHARED_ROWS.map((it) => `
+const PROFIT_SHARED_NOTES = {
+  quick: '계산서 발행 — 공급가로 입력하면 부가세가 매입세액에 잡힙니다.',
+  freight: '계산서 미발행 — 부가세 공제 없이 입력액 전액이 비용입니다.',
+  rent: '부가세 포함 532,000을 넣으면 공급가 483,636으로 환산되고 부가세 48,364원은 매입세액으로 잡힙니다. 포함액을 그대로 비용에 넣으면 이중 차감됩니다.',
+};
+
+function profitSharedRowHtml(it) {
+  return `<div class="pnl-share" data-profit-share-row="${it.key}">
     <label class="field">
       <span>${esc(it.label)} <i class="pnl-field-hint">${esc(it.hint)}</i></span>
       <input type="text" inputmode="numeric" autocomplete="off" data-profit-shared="${it.key}"
-             value="${values[it.key] ? nf.format(values[it.key]) : ''}" placeholder="0" />
-    </label>`).join('');
+             value="${it.amount ? nf.format(it.amount) : ''}" placeholder="0" />
+    </label>
+    <div class="pnl-share-flags">
+      <label class="pnl-check"><input type="checkbox" data-profit-shared-vatinc="${it.key}" ${it.vatIncluded ? 'checked' : ''} ${it.invoice ? '' : 'disabled'} /><span>부가세 포함</span></label>
+      <label class="pnl-check"><input type="checkbox" data-profit-shared-invoice="${it.key}" ${it.invoice ? 'checked' : ''} /><span>계산서 발행</span></label>
+    </div>
+    <p class="pnl-share-conv" data-profit-share-conv="${it.key}">${profitSharedConvText(it)}</p>
+    <p class="pnl-share-note">${esc(PROFIT_SHARED_NOTES[it.key] || '')}</p>
+  </div>`;
+}
+
+function profitSharedConvText(it) {
+  if (!it.invoice) return `계산서 미발행 · ${won(it.supply)} 전액 비용`;
+  const vat = it.vat ? ` + 부가세 ${won(it.vat)} (매입세액)` : '';
+  return `공급가 ${won(it.supply)}${vat}`;
+}
+
+function openProfitShared(month) {
+  const m = month || PROFIT_STATE.month || profitMonthNow();
+  const settings = profitSettings();
+  const values = profitSharedOf(m);
+  const started = profitSharedCalc(values, settings);
+  const rows = started.items.map(profitSharedRowHtml).join('');
   const view = {
     html: () => `${sheetHead(`${profitMonthLabel(m)} 공동 지출`, '퀵비 · 사입 화물비 · 월세')}
       <div class="pnl-shared-form">
         ${rows}
-        <div class="pnl-subtotal"><span>소계</span><b data-profit-shared-total>${won(total)}</b></div>
+        <div class="pnl-subtotal">
+          <span>공동 지출 소계</span><b data-profit-shared-total>${won(started.totalSupply)}</b>
+        </div>
+        <p class="pnl-share-vat" data-profit-shared-vat>매입세액 반영 ${won(started.deductible)}</p>
         <div class="pnl-sheet-actions">
           <button type="button" class="btn-primary btn-inline" data-profit-save-shared>저장</button>
           <button type="button" class="btn-ghost btn-inline" data-profit-copy-prev>지난달 값 불러오기</button>
         </div>
-        <p class="note">공동 지출은 마진에서 먼저 빠지고, 남은 전체 이익을 세금·부가세까지 뺀 뒤 65:35로 나눕니다.</p>
+        <p class="note">비어 있으면 11월 실측 기본값(월세 532,000 포함 · 퀵 150,000 · 사입 화물 150,000)으로 계산합니다. 저장하면 이 달 값으로 고정됩니다.</p>
+        <p class="note">공동 지출은 마진에서 먼저 빠지고, 남은 전체 이익에서 세금·부가세를 뺀 뒤 65:35로 나눕니다.</p>
       </div>`,
   };
   openSheet(view);
@@ -754,9 +849,33 @@ function profitReadSharedInputs(body) {
   const out = {};
   PROFIT_SHARED_ROWS.forEach((it) => {
     const el = body.querySelector(`[data-profit-shared="${it.key}"]`);
-    out[it.key] = Math.max(0, Math.round(num(el ? el.value : 0) || 0));
+    const vatBox = body.querySelector(`[data-profit-shared-vatinc="${it.key}"]`);
+    const invBox = body.querySelector(`[data-profit-shared-invoice="${it.key}"]`);
+    out[it.key] = {
+      amount: Math.max(0, Math.round(num(el ? el.value : 0) || 0)),
+      vatIncluded: Boolean(vatBox && vatBox.checked),
+      invoice: Boolean(invBox && invBox.checked),
+    };
   });
   return out;
+}
+
+function profitSharedRefresh(body) {
+  if (!body) return;
+  const calc = profitSharedCalc(profitReadSharedInputs(body), profitSettings());
+  calc.items.forEach((it) => {
+    const conv = body.querySelector(`[data-profit-share-conv="${it.key}"]`);
+    if (conv) conv.textContent = profitSharedConvText(it);
+    const vatBox = body.querySelector(`[data-profit-shared-vatinc="${it.key}"]`);
+    if (vatBox) {
+      vatBox.disabled = !it.invoice;
+      if (!it.invoice) vatBox.checked = false;
+    }
+  });
+  const total = body.querySelector('[data-profit-shared-total]');
+  if (total) total.textContent = won(calc.totalSupply);
+  const vat = body.querySelector('[data-profit-shared-vat]');
+  if (vat) vat.textContent = `매입세액 반영 ${won(calc.deductible)}`;
 }
 
 /* ── 시트: 설정 ────────────────────────────────────────────── */
@@ -822,7 +941,7 @@ function openProfitCost(calc) {
   }).join('');
   const view = {
     html: () => `${sheetHead('원가 상세', `${profitMonthLabel(calc.month)} · ${calc.settings.costPath === 'b' ? '매입 전표 역산' : '상품 원가'} 기준`, { actions: chip(`미입력 ${n0(calc.misses.length)}건`) })}
-      ${calc.misses.length ? `<div class="sheet-section-title"><span>원가 미입력</span><span class="count">${n0(calc.misses.length)}건 · ${wonShort(calc.missAmount)}</span></div>
+      ${calc.misses.length ? `<div class="sheet-section-title"><span>원가 미입력</span><span class="count">${n0(calc.misses.length)}건 · ${profitShort(calc.missAmount)}</span></div>
       <div class="pnl-detail">${missRows}</div>
       ${calc.misses.length > 20 ? `<p class="note">상위 20건만 표시했습니다.</p>` : ''}` : ''}
       <div class="sheet-section-title"><span>품목별 원가</span><span class="count">${n0(groups.length)}종</span></div>
@@ -937,10 +1056,15 @@ async function profitHandleClick(e) {
     const prevMonth = profitShiftMonth(PROFIT_STATE.month, -1);
     const prev = profitSharedOf(prevMonth);
     PROFIT_SHARED_ROWS.forEach((it) => {
+      const v = prev[it.key] || {};
       const el = body.querySelector(`[data-profit-shared="${it.key}"]`);
-      if (el) el.value = prev[it.key] ? nf.format(prev[it.key]) : '';
+      if (el) el.value = v.amount ? nf.format(v.amount) : '';
+      const vatBox = body.querySelector(`[data-profit-shared-vatinc="${it.key}"]`);
+      if (vatBox) vatBox.checked = v.vatIncluded === true;
+      const invBox = body.querySelector(`[data-profit-shared-invoice="${it.key}"]`);
+      if (invBox) invBox.checked = v.invoice !== false;
     });
-    profitSharedSubtotal(body);
+    profitSharedRefresh(body);
     return true;
   }
 
@@ -966,17 +1090,9 @@ async function profitHandleClick(e) {
   return false;
 }
 
-function profitSharedSubtotal(body) {
-  const values = profitReadSharedInputs(body);
-  const total = PROFIT_SHARED_ROWS.reduce((a, it) => a + values[it.key], 0);
-  const el = body.querySelector('[data-profit-shared-total]');
-  if (el) el.textContent = won(total);
-}
-
 function profitHandleInput(e) {
-  if (!e.target.closest('[data-profit-shared]')) return;
-  const body = document.getElementById('sheet-body');
-  if (body) profitSharedSubtotal(body);
+  if (!e.target.closest('[data-profit-shared], [data-profit-shared-vatinc], [data-profit-shared-invoice]')) return;
+  profitSharedRefresh(document.getElementById('sheet-body'));
 }
 
 /* ── 요약 카드 ─────────────────────────────────────────────── */
@@ -1028,6 +1144,7 @@ document.getElementById('sheet-body')?.addEventListener('click', (e) => {
   profitHandleClick(e).catch(() => {});
 });
 document.getElementById('sheet-body')?.addEventListener('input', profitHandleInput);
+document.getElementById('sheet-body')?.addEventListener('change', profitHandleInput);
 
 /* 미리보기/테스트용 (배포 화면에서는 쓰지 않음) */
 function profitPreviewBoot() {
