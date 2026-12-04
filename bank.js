@@ -598,7 +598,7 @@ function bankProfitCardHtml(calc, kind) {
   const neg = calc.net < 0 || calc.owner < 0;
   return `<button type="button" class="card bank-owner bank-profit${neg ? ' is-neg' : ''}" data-bank-profit-open="${calc.month}">
     <span class="bank-owner-label">${kind === 'prev' ? '저번달 수익' : '이번달 수익'} <i class="bank-profit-month">${esc(profitMonthLabel(calc.month))}</i>${neg ? '<em class="bank-profit-tag">적자</em>' : ''}</span>
-    <span class="bank-profit-cap">남은 금액 · 내 ${rate} 몫</span>
+    <span class="bank-profit-cap">남은 금액 · 내 ${rate} + 다이마루 100%</span>
     <span class="bank-owner-amt">${profitAmount(calc.owner)}</span>
     <span class="bank-owner-sub">매출 ${profitShort(calc.supply)} · 유동현금 <b class="${calc.net < 0 ? 'neg' : ''}">${profitAmount(calc.net)}</b></span>
     <span class="bank-profit-hint">눌러서 상세 보기 <i>›</i></span>
@@ -638,16 +638,21 @@ function bankProfitDrillHtml(calc, step) {
   </div>
   <div class="bpd-flow">
     ${bankProfitLine('매출', calc.supply, { key: true, compact: cp })}
-    ${bankProfitLine('원가', calc.cost, { minus: true, compact: cp, sub: calc.settings.costPath === 'b' ? '매입 전표 역산' : '상품 원가 × 판매 수량' })}
+    ${bankProfitLine('원가', calc.cost, {
+      minus: true,
+      compact: cp,
+      sub: calc.settings.costPath === 'b' ? '매입 전표 역산' : '상품 원가 × 판매 수량',
+      action: calc.costTargets.length ? `<button type="button" class="bpd-link is-warn" data-bank-fix-cost>원가 미입력 ${n0(calc.costTargets.length)}건 · 입력하기</button>` : '',
+    })}
     ${bankProfitLine('공동지출', calc.shared, { minus: true, compact: cp, sub: sharedNote, action: '<button type="button" class="bpd-link" data-bank-profit-shared>수정</button>' })}
     ${bankProfitLine('세금', calc.tax, { minus: true, compact: cp, sub: `전체 이익의 ${tRate}` })}
-    ${bankProfitLine('직원월급', calc.designer, { minus: true, compact: cp, sub: `디자이너 ${dRate} 몫` })}
+    ${bankProfitLine('직원월급', calc.designer, { minus: true, compact: cp, sub: `데님·직기 세후 풀 ${won(calc.wovenPool)}의 ${dRate} (다이마루 100% 대표님)` })}
     <div class="bpd-vat">
       <div class="bpd-vat-line"><span>부가세 <i>참고</i></span><b>${won(calc.vat)}</b></div>
       <p>손익에서 빼지 않습니다 · 현금 유출 예상액</p>
     </div>
     <button type="button" class="bpd-remain${cashOpen ? ' is-open' : ''}${calc.owner < 0 ? ' is-neg' : ''}" data-bank-profit-step="${cashOpen ? 1 : 2}">
-      <span class="bpd-remain-label">남은 금액 <i>내 ${oRate} 몫</i></span>
+      <span class="bpd-remain-label">남은 금액 <i>내 ${oRate} + 다이마루 100%</i></span>
       <strong>${profitAmount(calc.owner)}</strong>
       <span class="bpd-remain-hint">${cashOpen ? '접기 ▴' : '눌러서 유동현금 보기 ▾'}</span>
     </button>
@@ -746,6 +751,17 @@ async function bankHandleViewClick(e) {
   if (e.target.closest('[data-bank-profit-shared]')) {
     e.stopPropagation();
     openProfitShared(BANK_PROFIT_VIEW.month, () => { renderBank(document.getElementById('view'), false); });
+  }
+
+  /* 원가 미입력 → 원가 입력 시트 (2026-12-04) */
+  if (e.target.closest('[data-bank-fix-cost]')) {
+    e.stopPropagation();
+    try {
+      const calc = await bankProfitCalc(BANK_PROFIT_VIEW.month, false);
+      openProfitCostFix(calc, () => { renderBank(document.getElementById('view'), true); });
+    } catch (err) {
+      toast((err && err.message) || '수익 계산을 불러오지 못했습니다', true);
+    }
   }
 }
 

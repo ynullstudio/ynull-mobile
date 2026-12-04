@@ -6,12 +6,12 @@
    ─ 전표·상품 데이터는 읽기만 합니다(스키마·데이터 변경 없음).
    ─ 배분 설정과 공동 지출은 이 기기(localStorage)에만 저장합니다.
 
-   계산 (2026-12-04 저녁 대표님 확정 · 이 순서 그대로)
-     ① 매출(공급가) − 원가 = 마진
+   계산 (2026-12-04 밤 대표님 확정 · 이 순서 그대로)
+     ① 매출(공급가) − 원가 = 마진        (다이마루 / 데님·직기로 나눠 집계)
      ② 마진 − 공동 지출(퀵비·사입 화물비·월세) = 전체 이익
      ③ 전체 이익 − 세금(전체 이익 × 10%) = 세후
-     ④ 세후를 디자이너 35% / 대표님 65%로 분배
-     ⑤ 대표님 65% 몫 − 대표님 단독 지출(리스 617,733 + 카드 1,200,000) = 대표님 실수령
+     ④ 다이마루 마진은 100% 대표님 · 데님·직기 세후 풀만 디자이너 35% / 대표님 65%
+     ⑤ 대표님 몫(데님·직기 65% + 다이마루 100%) − 대표님 단독 지출(리스 + 카드값) = 대표님 실수령
    ─ 부가세는 손익이 아닙니다. 매출세액은 고객에게 받아 대신 납부하는 통과 항목이라
      이익에서 빼지 않고(빼면 이중 차감) 「현금 유출(손익 아님)」 카드에만 씁니다.
    ─ 공동 지출은 디자이너와 나누고(2단계), 리스료·카드값은 대표님 몫에서만 뺍니다(5단계).
@@ -84,6 +84,28 @@ const profitRound = (value) => {
   const n = Number(value) || 0;
   return n < 0 ? -Math.round(-n) : Math.round(n);
 };
+
+/* ── 생산 라인 구분 (2026-12-04 대표님 지시) ──────────────────
+   「디자이너랑 나누는 기준에서 다이마루는 100% 내 수익이고, 디자이너는 데님·직기
+     상품 안에서만 수익을 나눠」
+   · 다이마루 = 환편 니트 라인(맨투맨·반팔·긴팔·후드). 품번 3자리(100~999).
+   · 데님·직기 = 데님·팬츠·자켓 등 직기 라인. 품번 4자리(1000·2000번대).
+   · 품번이 겹쳐 쓰인 품목이 있습니다 — 프리마리오 카펜터 데님팬츠(100·101),
+     트렌디 플리츠 팬츠(101), 아카이브 오프숄더 맨투맨(101). 그래서 상품명 키워드를
+     먼저 보고, 이름으로 갈리지 않을 때만 품번 첫 자리로 판단합니다. */
+const PROFIT_LINE = { daimaru: '다이마루', woven: '데님·직기' };
+const PROFIT_WOVEN_RE = /데님|팬츠|슬랙스|자켓|점퍼|코트|직기|치노|조거|카프리|바이커|앵클|벨벳/i;
+const PROFIT_DAIMARU_RE = /맨투맨|티셔츠|반팔|긴팔|후드|니트|스웨트|가디건|원피스|나시|탑/i;
+
+function profitLineOf(code, name) {
+  const nm = String(name || '');
+  if (PROFIT_WOVEN_RE.test(nm)) return PROFIT_LINE.woven;
+  if (PROFIT_DAIMARU_RE.test(nm)) return PROFIT_LINE.daimaru;
+  const head = String(code || '').split('-')[0].replace(/[^0-9]/g, '');
+  const n = Number(head);
+  if (!Number.isFinite(n) || n <= 0) return PROFIT_LINE.woven;
+  return n >= 100 && n < 1000 ? PROFIT_LINE.daimaru : PROFIT_LINE.woven;
+}
 
 function profitCardManualOf(src) {
   const saved = src && typeof src === 'object' ? src : {};
@@ -412,8 +434,14 @@ function profitCalc(month, ctx) {
   let noItemCount = 0;
   let noItemAmount = 0;
 
+  /* 다이마루 / 데님·직기 — 같은 순환 안에서 함께 쌓습니다 */
+  const lineQty = { daimaru: 0, woven: 0 };
+  const lineAmount = { daimaru: 0, woven: 0 };
+  const lineCost = { daimaru: 0, woven: 0 };
+
   const groups = new Map();
   const misses = [];
+  const costTargets = new Map();
   const negativeSlips = [];
   const slipRows = [];
 
@@ -454,11 +482,15 @@ function profitCalc(month, ctx) {
         cost: 0,
         unit: resolved.unit,
         missed: 0,
+        line: profitLineOf((product && product.code) || item.code || '', (product && product.name) || item.name || ''),
       };
+      const lineKey = group.line === PROFIT_LINE.daimaru ? 'daimaru' : 'woven';
 
       saleQty += qty;
       group.qty += qty;
       group.amount += amount;
+      lineQty[lineKey] += qty;
+      lineAmount[lineKey] += amount;
 
       if (resolved.unit === null) {
         missQty += qty;
@@ -474,12 +506,31 @@ function profitCalc(month, ctx) {
           amount,
           reason: resolved.source,
         });
+        /* 원가 미입력 시트 — 상품별로 묶어 원가를 입력하게 */
+        const tKey = product ? `p${product.id}` : `k${profitItemKey(item)}`;
+        const target = costTargets.get(tKey) || {
+          key: tKey,
+          productId: product ? product.id : null,
+          code: (product && product.code) || item.code || '',
+          name: (product && product.name) || item.name || '',
+          color: item.color || '',
+          size: item.size || '',
+          line: lineKey,
+          qty: 0,
+          amount: 0,
+          lines: 0,
+        };
+        target.qty += qty;
+        target.amount += amount;
+        target.lines += 1;
+        costTargets.set(tKey, target);
       } else {
-        const lineCost = resolved.unit * qty;
-        cost += lineCost;
+        const lineCostValue = resolved.unit * qty;
+        cost += lineCostValue;
         costedQty += qty;
-        slipCost += lineCost;
-        group.cost += lineCost;
+        slipCost += lineCostValue;
+        group.cost += lineCostValue;
+        lineCost[lineKey] += lineCostValue;
         if (group.unit === null || group.unit === undefined) group.unit = resolved.unit;
       }
       groups.set(key, group);
@@ -575,7 +626,28 @@ function profitCalc(month, ctx) {
   /* 이익이 없으면 세금은 0 (음수 이익에 세금을 더해 주지 않음) */
   const tax = totalProfit > 0 ? Math.round(totalProfit * (settings.taxRate / 100)) : 0;
   const afterTax = totalProfit - tax;
-  const designer = profitRound(afterTax * (settings.designerRate / 100));
+
+  /* 라인 분리 — 전체 마진 = 다이마루 마진 + 데님·직기 마진 (1원도 새지 않도록 나머지를 데님·직기에) */
+  const daimaru = {
+    qty: Math.round(lineQty.daimaru),
+    supply: Math.round(lineAmount.daimaru),
+    cost: Math.round(lineCost.daimaru),
+    margin: profitRound(lineAmount.daimaru - lineCost.daimaru),
+  };
+  const woven = {
+    qty: saleQty - daimaru.qty,
+    supply: supply - daimaru.supply,
+    cost: cost - daimaru.cost,
+    margin: margin - daimaru.margin,
+  };
+
+  /* 다이마루는 100% 대표님 몫 — 세금만 빼고 디자이너와 나누지 않습니다.
+     디자이너는 데님·직기 세후 풀에서만 나누고, 둘의 합이 세후 이익과 1원까지 맞도록
+     대표님 몫을 「세후 이익 − 디자이너 몫」으로 잡습니다. */
+  const taxRate = settings.taxRate / 100;
+  const daimaruShare = daimaru.margin > 0 ? profitRound(daimaru.margin * (1 - taxRate)) : daimaru.margin;
+  const wovenPool = afterTax - daimaruShare;
+  const designer = profitRound(wovenPool * (settings.designerRate / 100));
   const owner = afterTax - designer;
 
   /* 대표님 단독 지출 — 디자이너와 나누지 않고 대표님 65% 몫에서만 뺍니다 */
@@ -616,6 +688,10 @@ function profitCalc(month, ctx) {
     noItemAmount,
     uncovered,
     margin,
+    daimaru,
+    woven,
+    daimaruShare,
+    wovenPool,
     shared,
     sharedItems: sharedCalc.items,
     sharedVat: vatInShared,
@@ -647,6 +723,7 @@ function profitCalc(month, ctx) {
     },
     groups: Array.from(groups.values()).sort((a, b) => b.amount - a.amount),
     misses,
+    costTargets: Array.from(costTargets.values()).sort((a, b) => b.amount - a.amount),
     negativeSlips,
     vatRows,
     slipRows,
@@ -712,7 +789,7 @@ function profitHero(calc) {
     </div>
     <strong class="pnl-net">${profitAmount(net)}</strong>
     <div class="pnl-hero-sub">
-      <div><span>대표님 ${oRate} 몫</span><b>${profitAmount(owner)}</b></div>
+      <div><span>남은 금액 · 내 ${oRate} + 다이마루</span><b>${profitAmount(owner)}</b></div>
       <div><span>총 지출</span><b>${profitAmount(totalExpense)}</b></div>
     </div>
     <p class="pnl-hero-note">${note}${calc.deficit ? ' <span class="pnl-deficit">적자</span>' : ''}</p>
@@ -725,9 +802,9 @@ function profitRowHtml(row, calc) {
   const toggle = row.expandable
     ? `<button type="button" class="pnl-toggle" data-profit-toggle-shared aria-label="공동 지출 펼치기">${PROFIT_STATE.sharedOpen ? profitIcon.down : profitIcon.chevron}</button>`
     : '';
-  const action = row.action
+  const action = row.actionHtml || (row.action
     ? `<button type="button" class="pnl-link" data-profit-${row.action}>상세</button>`
-    : '';
+    : '');
   const hint = row.hint ? `<p class="pnl-hint">${row.hint}</p>` : '';
   let sub = '';
   if (row.expandable && PROFIT_STATE.sharedOpen) {
@@ -744,6 +821,7 @@ function profitRowHtml(row, calc) {
       <span class="pnl-amounts"><span class="pnl-amount">${amount}</span>${toggle}${action}</span>
     </div>
     ${row.note ? `<p class="pnl-note">${row.note}</p>` : ''}
+    ${row.afterHtml || ''}
     ${hint}
     ${sub}
   </div>`;
@@ -756,6 +834,10 @@ function profitRows(calc) {
   const tRate = profitPctText(settings.taxRate, settings.taxRate % 1 ? 1 : 0);
   const sharedNote = calc.sharedItems.map((it) => `${it.label} ${profitShort(it.supply)}`).join(' · ') + (calc.sharedVat ? ` · 매입세액 +${profitShort(calc.sharedVat)}` : '');
   const pathNote = settings.costPath === 'b' ? '매입 전표 품목 평균단가' : '상품 원가 × 판매 수량';
+  const fixCount = calc.costTargets.length;
+  const fixBtn = fixCount
+    ? `<button type="button" class="pnl-fixbtn" data-profit-fix-cost>원가 미입력 ${n0(fixCount)}건 · 입력하기${profitIcon.chevron}</button>`
+    : '';
 
   /* 1층 — 사업 손익(디자이너와 공동): 1~4단계 */
   const bizRows = [
@@ -769,12 +851,13 @@ function profitRows(calc) {
       value: -calc.cost,
       note: `${pathNote} · ${n0(calc.saleQty)}장 중 ${n0(calc.costedQty)}장에 원가 반영 (${profitPctText(rate.cost)})`,
       action: 'cost',
+      afterHtml: fixBtn,
       deduct: true,
     },
     {
       label: '마진',
       value: calc.margin,
-      note: `매출 ${profitShort(calc.supply)} − 원가 ${profitShort(calc.cost)} · 마진율 ${profitPctText(rate.margin)}`,
+      note: `매출 ${profitShort(calc.supply)} − 원가 ${profitShort(calc.cost)} · 마진율 ${profitPctText(rate.margin)}<br />다이마루 ${profitAmount(calc.daimaru.margin)} <i class="pnl-mini">내 100%</i> + 데님·직기 ${profitAmount(calc.woven.margin)}`,
       cls: 'is-key',
     },
     {
@@ -807,14 +890,26 @@ function profitRows(calc) {
       tag: calc.afterTaxDeficit ? '<span class="pnl-tag is-danger">적자</span>' : '',
     },
     {
-      label: `디자이너 몫 (${dRate})`,
-      value: calc.designer,
-      note: `세후 이익 × ${dRate} — 리스료·카드값은 디자이너 몫에 들어가지 않습니다`,
+      label: `다이마루 (내 100%)`,
+      value: calc.daimaruShare,
+      note: `다이마루 마진 ${profitAmount(calc.daimaru.margin)} × (1 − 세율 ${tRate}) · 디자이너와 나누지 않습니다`,
+      cls: 'is-split',
     },
     {
-      label: `대표님 ${oRate} 몫`,
+      label: '데님·직기 세후 풀',
+      value: calc.wovenPool,
+      note: `세후 이익 ${profitShort(calc.afterTax)} − 다이마루 ${profitShort(calc.daimaruShare)} · 이 금액만 디자이너와 나눔`,
+      cls: 'is-split',
+    },
+    {
+      label: `직원월급 (디자이너 ${dRate})`,
+      value: calc.designer,
+      note: `데님·직기 세후 풀 ${profitShort(calc.wovenPool)}의 ${dRate} (다이마루 100% 대표님) — 리스료·카드값은 디자이너 몫에 들어가지 않습니다`,
+    },
+    {
+      label: `남은 금액 (내 ${oRate} + 다이마루 100%)`,
       value: calc.owner,
-      note: `세후 이익 ${profitShort(calc.afterTax)} − 디자이너 몫 ${profitShort(calc.designer)}`,
+      note: `데님·직기 ${oRate} + 다이마루 100% · 세후 이익 ${profitShort(calc.afterTax)} − 직원월급 ${profitShort(calc.designer)}`,
       cls: 'is-key',
     },
   ];
@@ -836,7 +931,7 @@ function profitRows(calc) {
     {
       label: '대표님 실수령',
       value: calc.net,
-      note: `대표님 ${oRate} 몫 ${profitShort(calc.owner)} − 리스 ${profitShort(calc.lease)} − 카드 ${profitShort(calc.card)}`,
+      note: `남은 금액 ${profitShort(calc.owner)} − 리스 ${profitShort(calc.lease)} − 카드 ${profitShort(calc.card)}`,
       cls: 'is-net',
       tag: calc.deficit ? '<span class="pnl-tag is-danger">적자</span>' : '',
     },
@@ -857,7 +952,7 @@ function profitRows(calc) {
   ) + layer(
     'owner',
     '대표님 단독 지출',
-    '대표님 65% 몫에서만 · 5단계',
+    '남은 금액(내 65% + 다이마루)에서만 · 5단계',
     ownRows,
     '공동 지출은 2단계, 리스료·카드값은 5단계에만 둡니다. 층을 섞으면 디자이너가 리스·카드값의 35%를 부당 부담합니다.',
   );
@@ -894,6 +989,7 @@ function profitCostCard(calc) {
     <div class="action-row" style="margin-top:10px">
       <button type="button" class="btn-ghost btn-inline" data-profit-cost>원가 상세</button>
     </div>
+    ${calc.costTargets.length ? `<button type="button" class="pnl-fixbtn" data-profit-fix-cost>원가 미입력 ${n0(calc.costTargets.length)}건 · 여기서 바로 입력${profitIcon.chevron}</button>` : ''}
   </div>`;
 }
 
@@ -1142,12 +1238,83 @@ function openProfitCost(calc) {
       ${calc.misses.length ? `<div class="sheet-section-title"><span>원가 미입력</span><span class="count">${n0(calc.misses.length)}건 · ${profitShort(calc.missAmount)}</span></div>
       <div class="pnl-detail">${missRows}</div>
       ${calc.misses.length > 20 ? `<p class="note">상위 20건만 표시했습니다.</p>` : ''}` : ''}
+      ${calc.costTargets.length ? `<button type="button" class="pnl-fixbtn" data-profit-fix-cost>원가 미입력 ${n0(calc.costTargets.length)}건 · 입력하기${profitIcon.chevron}</button>` : ''}
       <div class="sheet-section-title"><span>품목별 원가</span><span class="count">${n0(groups.length)}종</span></div>
       <div class="pnl-detail">${rows || emptyHTML('판매 품목이 없습니다')}</div>
       ${groups.length > max ? `<p class="note">${n0(groups.length - max)}종은 표시하지 않았습니다.</p>` : ''}
       <p class="note">원가 미입력 품목은 상품·재고 화면에서 원가를 넣으면 바로 반영됩니다.</p>`,
   };
   presentSheet(view);
+}
+
+/* ── 시트: 원가 미입력 상품 입력 (2026-12-04 대표님 지시) ──────
+   「수익칸에서 원가 미입력칸은 원가 입력해서 맞출 수 있게 해줘」
+   그 달 판매된 원가 미입력 상품을 모아 원가를 받고, products.cost 에 저장한 뒤
+   보던 수익 화면(수익 탭·입출금 드릴다운)을 즉시 다시 계산합니다. */
+const profitCostPrice = (t) => {
+  const qty = Number(t && t.qty) || 0;
+  if (!qty) return 0;
+  return Math.abs(Math.round((Number(t.amount) || 0) / qty));
+};
+
+function profitCostFixRowHtml(t) {
+  const opts = [t.color, t.size].filter(nonEmpty).join(' · ');
+  const input = t.productId
+    ? `<label class="field"><span>원가 <i class="pnl-field-hint">1장 기준</i></span>
+         <input type="number" inputmode="numeric" min="1" step="1" placeholder="0" data-cost-input="${t.productId}" data-cost-qty="${t.qty}" /></label>`
+    : `<p class="pnl-field-note">전표 품목이 상품과 연결되어 있지 않아 원가를 저장할 곳이 없습니다. 전표 품목의 상품 연결을 먼저 맞춰 주세요.</p>`;
+  return `<div class="pnl-fix-row${t.productId ? '' : ' is-miss'}">
+    <div class="pnl-fix-head">
+      <span class="pnl-detail-code">${esc(t.code || '—')}</span>
+      <span class="pnl-detail-name">${esc(t.name || '이름 없음')}</span>
+      <span class="pnl-fix-line">${esc(t.line === 'daimaru' ? PROFIT_LINE.daimaru : PROFIT_LINE.woven)}</span>
+    </div>
+    <div class="pnl-fix-sub">${opts ? esc(opts) + ' · ' : ''}${n0(t.qty)}장 × ${won(profitCostPrice(t))} = ${profitAmount(t.amount)}</div>
+    ${input}
+  </div>`;
+}
+
+function openProfitCostFix(calc, onSaved) {
+  const targets = calc.costTargets || [];
+  const editable = targets.filter((t) => t.productId);
+  const rows = targets.map(profitCostFixRowHtml).join('');
+  const view = {
+    html: () => `${sheetHead('원가 미입력 상품', `${profitMonthLabel(calc.month)} 판매분 · 원가를 넣으면 수익을 바로 다시 계산합니다`, { actions: chip(`${n0(targets.length)}건`) })}
+      <div class="pnl-fix-form">
+        ${rows || emptyHTML('원가 미입력 상품이 없습니다')}
+        ${editable.length ? `<div class="pnl-subtotal"><span>입력한 원가 (1장 × 판매수량)</span><b data-cost-preview>0원</b></div>
+        <p class="pnl-field-note" data-cost-preview-note>원가를 넣으면 그만큼 마진이 줄고, 다이마루·데님 분배까지 다시 계산됩니다.</p>
+        <button type="button" class="btn-primary pnl-save" data-profit-save-cost>저장</button>` : ''}
+        <p class="note">저장하면 상품(products.cost)에 바로 기록되고, 보던 수익 화면이 즉시 다시 계산됩니다. 판매단가는 이 달 전표 기준입니다.</p>
+      </div>`,
+    month: calc.month,
+    onSaved,
+  };
+  presentSheet(view);
+}
+
+function profitCostFixPreview(body) {
+  if (!body) return;
+  const inputs = body.querySelectorAll('[data-cost-input]');
+  if (!inputs.length) return;
+  let sum = 0;
+  let count = 0;
+  inputs.forEach((el) => {
+    const raw = String(el.value).trim().replace(/,/g, '');
+    if (raw === '') return;
+    const v = Number(raw);
+    if (!Number.isFinite(v) || v <= 0) return;
+    sum += Math.round(v) * (Number(el.dataset.costQty) || 0);
+    count += 1;
+  });
+  const total = body.querySelector('[data-cost-preview]');
+  if (total) total.textContent = profitAmount(sum);
+  const note = body.querySelector('[data-cost-preview-note]');
+  if (note) {
+    note.textContent = count
+      ? `${n0(count)}건 입력 · 이번 달 마진이 ${profitAmount(sum)} 줄어듭니다 · 다이마루·데님 분배까지 다시 계산됩니다.`
+      : '원가를 넣으면 그만큼 마진이 줄고, 다이마루·데님 분배까지 다시 계산됩니다.';
+  }
 }
 
 /* ── 시트: 부가세 상세 ─────────────────────────────────────── */
@@ -1231,6 +1398,55 @@ async function profitHandleClick(e) {
     return true;
   }
 
+  /* 원가 미입력 → 원가 입력 시트 (2026-12-04) */
+  if (e.target.closest('[data-profit-fix-cost]')) {
+    const ctx = await profitLoad(false);
+    const card = await profitCardAuto(PROFIT_STATE.month, false);
+    openProfitCostFix(profitCalc(PROFIT_STATE.month, { ...ctx, settings: profitSettings(), shared: profitSharedOf(PROFIT_STATE.month), card }));
+    return true;
+  }
+
+  const saveCost = e.target.closest('[data-profit-save-cost]');
+  if (saveCost) {
+    const body = document.getElementById('sheet-body');
+    const pick = [];
+    let bad = false;
+    body.querySelectorAll('[data-cost-input]').forEach((el) => {
+      const raw = String(el.value).trim().replace(/,/g, '');
+      if (raw === '') return;
+      const v = Math.round(Number(raw));
+      if (!Number.isFinite(v) || v <= 0) { bad = true; return; }
+      pick.push({ id: Number(el.dataset.costInput), cost: v });
+    });
+    if (bad) { toast('원가는 1원 이상 숫자로 입력해 주세요', true); return true; }
+    if (!pick.length) { toast('원가를 입력해 주세요', true); return true; }
+    saveCost.disabled = true;
+    saveCost.textContent = '저장 중…';
+    const failed = [];
+    for (const u of pick) {
+      try {
+        const { data: rows, error } = await sb.from('products').update({ cost: u.cost }).eq('id', u.id).select('id,cost');
+        if (error) throw error;
+        if (!rows || !rows.length) throw new Error('저장된 행이 없습니다. 권한을 확인해 주세요.');
+        const p = ((state.data.products && state.data.products.rows) || []).find((x) => String(x.id) === String(u.id));
+        if (p) p.cost = u.cost;
+      } catch (err) {
+        failed.push((err && err.message) || String(err));
+      }
+    }
+    forget('products'); // 다음 계산은 DB에서 다시 읽어 맞춘다
+    if (failed.length) {
+      toast(`원가 ${n0(pick.length - failed.length)}건 저장 · ${n0(failed.length)}건 실패 (${failed[0]})`, true);
+      saveCost.disabled = false;
+      saveCost.textContent = '저장';
+      if (state.tab === 'profit') renderProfit(true);
+      if (typeof BANK_PROFIT_VIEW !== 'undefined' && BANK_PROFIT_VIEW.month) renderBank(document.getElementById('view'), true);
+      return true;
+    }
+    profitAfterSave(`원가 ${n0(pick.length)}건을 저장했습니다`);
+    return true;
+  }
+
   if (e.target.closest('[data-profit-vat]')) {
     const ctx = await profitLoad(false);
     const card = await profitCardAuto(PROFIT_STATE.month, false);
@@ -1293,6 +1509,10 @@ async function profitHandleClick(e) {
 }
 
 function profitHandleInput(e) {
+  if (e.target.closest('[data-cost-input]')) {
+    profitCostFixPreview(document.getElementById('sheet-body'));
+    return;
+  }
   if (!e.target.closest('[data-profit-shared], [data-profit-shared-vatinc], [data-profit-shared-invoice]')) return;
   profitSharedRefresh(document.getElementById('sheet-body'));
 }

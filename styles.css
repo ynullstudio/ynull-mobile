@@ -1744,6 +1744,54 @@ details.more[open] > summary::after { content: "▴"; }
 .pnl-tag.is-danger { color: var(--danger); background: var(--danger-soft); }
 .pnl-tag.is-ok { color: var(--ok); background: var(--ok-soft); }
 .pnl-mini { margin-left: 5px; font-style: normal; font-size: 10px; font-weight: 600; color: var(--warn); }
+
+/* 다이마루 / 데님·직기 내역 줄 — 세후 이익을 나누는 기준 */
+.pnl-row.is-split { padding: 5px 0 5px 10px; border-top: 0; border-left: 2px solid var(--border); margin-left: 1px; }
+.pnl-row.is-split .pnl-label { font-size: 12.5px; font-weight: 600; color: var(--text-2); }
+.pnl-row.is-split .pnl-amount { font-size: 13.5px; font-weight: 650; }
+.pnl-row.is-split .pnl-note { margin-top: 1px; font-size: 11px; }
+
+/* 원가 미입력 · 입력하기 */
+.pnl-fixbtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-top: 7px;
+  padding: 6px 10px 6px 11px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.pnl-fixbtn svg { width: 13px; height: 13px; }
+.pnl-fixbtn:active { transform: scale(0.98); }
+.bpd-link.is-warn { color: var(--warn); }
+.pnl-fix-form { display: grid; gap: 9px; }
+.pnl-fix-row {
+  display: grid;
+  gap: 6px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid color-mix(in srgb, var(--warn) 24%, var(--border-soft));
+}
+.pnl-fix-row.is-miss { border-style: dashed; }
+.pnl-fix-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px; font-size: 13px; }
+.pnl-fix-sub { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.pnl-fix-line {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--surface-3);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-2);
+}
+.pnl-fix-row .field { margin: 0; }
+.pnl-fix-row .field input { background: var(--surface); }
 .pnl-share {
   display: grid;
   gap: 7px;
