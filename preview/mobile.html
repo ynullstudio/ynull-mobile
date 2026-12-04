@@ -24,8 +24,8 @@
   var q = new URLSearchParams(location.search);
   var misses = Number(q.get('miss') || 0);
 
-  /* ── sb 스텁: update 호출을 기록만 하고 성공 응답을 돌려준다 ── */
-  function makeStub() {
+  /* ── sb 스텁: update 호출을 기록하고 fixture 도 같이 바꾼다(DB 흉내) ── */
+  function makeStub(fx) {
     var calls = [];
     window.__CALLS__ = calls;
     function builder(table) {
@@ -40,10 +40,22 @@
           if (st.op === 'update') {
             calls.push({ table: table, op: 'update', payload: st.payload, filters: st.filters });
             st.filters.forEach(function (f) {
-              if (f[0] === 'id' && Array.isArray(f[1])) data = f[1].map(function (id) { return { id: id }; });
-              else if (f[0] === 'id') data = [{ id: f[1], category: st.payload && st.payload.category }];
+              if (f[0] !== 'id') return;
+              var ids = Array.isArray(f[1]) ? f[1] : [f[1]];
+              ids.forEach(function (id) {
+                if (table === 'slip_items') {
+                  var it = fx.profit.items.find(function (x) { return String(x.id) === String(id); });
+                  if (it && st.payload.product_id !== undefined) it.product_id = st.payload.product_id;
+                  data.push({ id: id, product_id: it ? it.product_id : null });
+                } else if (table === 'products') {
+                  var p = fx.profit.products.find(function (x) { return String(x.id) === String(id); });
+                  if (p) Object.assign(p, st.payload);
+                  data.push({ id: id, cost: p && p.cost, category: p && p.category });
+                } else {
+                  data.push({ id: id });
+                }
+              });
             });
-            if (!data.length) data = [{ id: 1 }];
           }
           return Promise.resolve({ data: data, error: null }).then(resolve, reject);
         },
@@ -70,7 +82,7 @@
     w.profitLoad = function () { return Promise.resolve(fx.profit); };
     w.bankCheckAccess = function () { return Promise.resolve(true); };
     w.bankRows = function () { return Promise.resolve([]); };
-    w.__STUB_SB__ = makeStub();
+    w.__STUB_SB__ = makeStub(fx);
     w.eval('sb = window.__STUB_SB__;');
     w.showApp({ user: { email: 'preview@ynull.studio' } });
     w.eval("PROFIT_GATE.owner = true; PROFIT_GATE.checked = true; profitApplyOwnerUI(true);");

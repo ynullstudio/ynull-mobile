@@ -1653,7 +1653,7 @@ function profitProductSuggest(target, products) {
     if (target && target.color && String(p.color || '') === String(target.color)) score += 4;
     if (target && target.size && String(p.size || '') === String(target.size)) score += 3;
     return { p, score };
-  }).filter((x) => x.score > 0).sort((a, b) => b.score - a.score);
+  }).filter((x) => x.score >= 8).sort((a, b) => b.score - a.score);
 }
 
 function profitProductPickRow(p, target) {
@@ -1679,7 +1679,7 @@ function profitProductPickListHtml(target, products, query) {
       : '<p class="note">검색 결과가 없습니다. 상품·재고 탭에서 상품을 먼저 만들어 주세요.</p>';
   }
   const sug = profitProductSuggest(target, products).slice(0, 6);
-  if (!sug.length) return '<p class="note">이름이 같은 상품을 찾지 못했습니다. 아래에서 직접 검색해 고르세요.</p>';
+  if (!sug.length) return '<p class="note">이 이름·품번에 맞는 상품을 찾지 못했습니다. 아래 검색에서 직접 골라 주세요.</p>';
   return sug.map((x) => profitProductPickRow(x.p, target)).join('');
 }
 
