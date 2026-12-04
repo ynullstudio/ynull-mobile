@@ -361,7 +361,8 @@ function bankSlipPayment(tx, partner) {
 
 async function bankSaveTx(tx, partner) {
   const word = tx.kind === '입금' ? '입금' : '출금';
-  const head = isOwnerPartner(partner) ? (tx.kind === '입금' ? '대표자 입금(내 돈 넣음)' : '대표자 출금(내 돈 뺌)') : `은행${word}`;
+  const head = isOwnerPartner(partner) ? (tx.kind === '입금' ? '대표자 입금(내 돈 넣음)' : '대표자 출금(내 돈 뺌)')
+    : tx.cash && bankNorm(partner.name) !== bankNorm(tx.name) ? '현금지급(통장에서 찾아서)' : `은행${word}`;
   const memo = [head, tx.name, tx.memo].filter(nonEmpty).join(' · ');
   const { data: slip, error } = await sb.from('slips').insert({
     date: tx.date,
@@ -525,13 +526,19 @@ async function bankOpenReview(txsIn, source) {
 
   const rows = txs.map((tx, i) => {
     const done = recorded.find((r) => bankSameTx(r.tx, tx));
-    const isOwner = aliases[bankNorm(tx.name)] === 'owner' || (!aliases[bankNorm(tx.name)] && bankIsOwnerName(tx.name, ownerName));
-    const partner = isOwner ? null : bankMatchPartner(tx, partners, aliases);
+    let isOwner = aliases[bankNorm(tx.name)] === 'owner' || (!aliases[bankNorm(tx.name)] && bankIsOwnerName(tx.name, ownerName));
+    let partner = isOwner ? null : bankMatchPartner(tx, partners, aliases);
+    let viaOwner = false;
+    // 대표 이름으로 뺐어도 메모에 생산처가 적혀 있으면 그 생산처에 현금으로 준 돈
+    if (isOwner && tx.kind === '출금' && nonEmpty(tx.memo)) {
+      const byMemo = bankMatchPartner({ kind: tx.kind, name: tx.memo }, partners, {});
+      if (byMemo) { partner = byMemo; isOwner = false; viaOwner = true; tx.cash = true; }
+    }
     const maybe = !done && !isOwner && manual.find((s) => s.date === tx.date && Math.abs(num(s.payment) || 0) === tx.amount
       && (!partner || String(s.partner_id) === String(partner.id)));
     const hidden = !done && skipped.has(bankTxKey(tx));
     const choice = isOwner ? 'owner' : (partner ? String(partner.id) : '');
-    return { i, tx, done, partner, auto: choice, maybe, hidden, choice, on: Boolean(choice) && !maybe && !hidden };
+    return { i, tx, done, partner, viaOwner, auto: choice, maybe, hidden, choice, on: Boolean(choice) && !maybe && !hidden };
   });
   const todo = rows.filter((r) => !r.done && !r.hidden);
   const doneN = rows.filter((r) => r.done).length;
@@ -557,6 +564,7 @@ async function bankOpenReview(txsIn, source) {
           <span class="bank-amt">${r.tx.kind === '입금' ? '+' : '−'}${won(r.tx.amount)}</span>
         </div>
         <div class="bank-sub">${esc(fmtDateLabel(r.tx.date, r.tx.time))}${r.tx.balance !== null ? ` · 잔액 ${won(r.tx.balance)}` : ''}${r.tx.memo ? ` · ${esc(r.tx.memo)}` : ''}</div>
+        ${r.viaOwner ? '<div class="bank-sub">대표 이름으로 뺐지만 메모에 생산처가 있어서 그 생산처 현금 지급으로 넣어요.</div>' : ''}
         ${r.maybe ? `<div class="bank-warn">같은 날 같은 금액의 ${num(r.maybe.payment) > 0 ? '입금' : '지급'} 전표(#${r.maybe.id})가 이미 있어요. 손으로 넣은 거면 체크하지 마세요.</div>` : ''}
         <label class="field bank-pick"><select data-bank-partner>${options(r)}</select></label>
       </div>
@@ -628,7 +636,8 @@ async function bankOpenReview(txsIn, source) {
             await bankSaveTx(r.tx, partner);
             ok += 1;
             const n = bankNorm(r.tx.name);
-            if (n && r.choice !== r.auto && newAlias[n] !== r.choice) {
+            // 대표 이름은 기억하지 않음(메모에 따라 생산처 현금 지급일 수 있어서)
+            if (n && r.choice !== r.auto && newAlias[n] !== r.choice && !bankIsOwnerName(r.tx.name, ownerName)) {
               newAlias[n] = r.choice;
               changedAlias = true;
             }
