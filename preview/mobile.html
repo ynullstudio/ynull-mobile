@@ -21,9 +21,11 @@
 <script>
 (function () {
   var frame = document.getElementById('app-frame');
-  frame.addEventListener('load', function () {
+  var wired = false;
+  function wire() {
     var w = frame.contentWindow;
     var fx = window.__YPOS_FIXTURE__;
+    if (!w || !fx || typeof w.showApp !== 'function' || !w.state) return;
     var partners = fx.profit.partners;
     w.data = function (key) { return Promise.resolve(key === 'partners' ? partners : []); };
     w.profitLoad = function () { return Promise.resolve(fx.profit); };
@@ -34,7 +36,9 @@
     w.state.productsSegment = 'list';
     w.state.docsSegment = 'bank';
     w.switchTab('docs');
-  });
+    if (!wired) { wired = true; setTimeout(wire, 900); }
+  }
+  frame.addEventListener('load', function () { setTimeout(wire, 400); });
 })();
 </script>
 </body>
