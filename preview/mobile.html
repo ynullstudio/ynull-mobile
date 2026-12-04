@@ -25,18 +25,19 @@
   function wire() {
     var w = frame.contentWindow;
     var fx = window.__YPOS_FIXTURE__;
-    if (!w || !fx || typeof w.showApp !== 'function' || !w.state) return;
+    if (!w || !fx || typeof w.showApp !== 'function' || typeof w.bankHandleHash !== 'function') return;
     var partners = fx.profit.partners;
     w.data = function (key) { return Promise.resolve(key === 'partners' ? partners : []); };
     w.profitLoad = function () { return Promise.resolve(fx.profit); };
     w.bankRows = function () { return Promise.resolve(fx.bankTx); };
     w.bankCheckAccess = function () { return Promise.resolve(true); };
-    w.state.bankAccess = true;
     w.showApp({ user: { email: 'preview@ynull.studio' } });
-    w.state.productsSegment = 'list';
-    w.state.docsSegment = 'bank';
-    w.switchTab('docs');
-    if (!wired) { wired = true; setTimeout(wire, 900); }
+    w.bankHandleHash();   // 입출금 탭으로 (state.docsSegment = 'bank')
+    w.closeSheet();       // #bank 가 여는 붙여넣기 시트는 닫기
+    if (!wired) {
+      wired = true;
+      setTimeout(function () { w.bankHandleHash(); w.closeSheet(); }, 900);
+    }
   }
   frame.addEventListener('load', function () { setTimeout(wire, 400); });
 })();
