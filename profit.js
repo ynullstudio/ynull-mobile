@@ -475,7 +475,8 @@ function profitCalc(month, ctx) {
   const shared = sharedCalc.totalSupply;
   const vatInSlips = vatIn;
   /* 간이과세는 매입세액을 공제하지 않으므로 공동 지출 부가세도 더하지 않습니다 */
-  if (settings.vatType !== '간이') vatIn += sharedCalc.deductible;
+  const vatInShared = settings.vatType !== '간이' ? sharedCalc.deductible : 0;
+  vatIn += vatInShared;
   const vat = vatOut - vatIn;
 
   const margin = supply - cost;
@@ -509,7 +510,7 @@ function profitCalc(month, ctx) {
     margin,
     shared,
     sharedItems: sharedCalc.items,
-    sharedVat: sharedCalc.deductible,
+    sharedVat: vatInShared,
     totalProfit,
     tax,
     deficit,
