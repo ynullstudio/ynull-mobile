@@ -1293,6 +1293,7 @@ async function openProduct(id) {
         <div class="form-grid">
           <label class="field"><span>현재고 (장)</span><input type="text" inputmode="numeric" pattern="[0-9]*" value="${num(p.stock) || 0}" data-edit-stock /></label>
           <label class="field"><span>단가 (원)</span><input type="text" inputmode="numeric" pattern="[0-9]*" value="${num(p.price) || 0}" data-edit-price /></label>
+          <label class="field"><span>원가 (1장 기준, 원)</span><input type="text" inputmode="numeric" pattern="[0-9]*" value="${num(p.cost) ? nf.format(Math.round(num(p.cost))) : ''}" placeholder="0" data-edit-cost /></label>
         </div>
         <div class="field"><span>카테고리 (수익 분배) <i class="pnl-field-hint">데님·직기만 디자이너와 나눔</i></span>
           <div class="seg pnl-seg" data-product-catseg data-current="${esc(categoryOfProduct(p))}">
@@ -2380,9 +2381,11 @@ async function saveProductEdits(id) {
   const body = document.getElementById('sheet-body');
   const stockInput = body.querySelector('[data-edit-stock]');
   const priceInput = body.querySelector('[data-edit-price]');
+  const costInput = body.querySelector('[data-edit-cost]');
   if (!stockInput || !priceInput) return;
   const rawStock = String(stockInput.value).trim();
   const rawPrice = String(priceInput.value).trim();
+  const rawCost = costInput ? String(costInput.value).trim().replace(/,/g, '') : '';
   if (rawStock === '' || rawPrice === '') {
     toast('재고와 단가를 입력해 주세요', true);
     return;
@@ -2396,19 +2399,25 @@ async function saveProductEdits(id) {
     toast('재고와 단가를 0 이상의 숫자로 입력해 주세요', true);
     return;
   }
+  /* 원가 — 비우면 0(미입력)으로 저장. 한 번 들어간 원가도 여기서 다시 고칩니다. */
+  const cost = rawCost === '' ? 0 : Math.round(Number(rawCost));
+  if (!Number.isFinite(cost) || cost < 0) {
+    toast('원가를 0 이상의 숫자로 입력해 주세요', true);
+    return;
+  }
   const btn = body.querySelector('[data-save-product]');
   if (btn) { btn.disabled = true; btn.textContent = '저장 중…'; }
   try {
-    const patch = { stock, price };
+    const patch = { stock, price, cost };
     if (category) patch.category = category;
-    const { data: rows, error } = await sb.from('products').update(patch).eq('id', id).select('id,stock,price,category');
+    const { data: rows, error } = await sb.from('products').update(patch).eq('id', id).select('id,stock,price,category,cost');
     if (error) throw error;
     if (!rows || !rows.length) throw new Error('저장된 행이 없습니다. 권한을 확인해 주세요.');
     const cached = (state.data.products && state.data.products.rows) || [];
     const p = cached.find((x) => String(x.id) === String(id));
-    if (p) { p.stock = stock; p.price = price; if (category) p.category = category; }
+    if (p) { p.stock = stock; p.price = price; p.cost = cost; if (category) p.category = category; }
     forget('products');
-    toast(category ? `저장했습니다 · 카테고리 ${category}` : '재고·단가를 저장했습니다');
+    toast(`저장했습니다 · 원가 ${won(cost)}${category ? ` · 카테고리 ${category}` : ''}`);
     paintSheet();
     if (state.tab === 'products') renderProducts(false);
   } catch (err) {
