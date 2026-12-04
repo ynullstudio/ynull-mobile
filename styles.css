@@ -1336,3 +1336,8 @@ details.more[open] > summary::after { content: "▴"; }
 .bank-warn { font-size: 12.5px; color: var(--warn); background: var(--warn-soft); border-radius: 8px; padding: 6px 8px; }
 .bank-pick select { width: 100%; }
 @media (max-width: 380px) { .bank-actions { grid-template-columns: 1fr; } }
+.bank-owner { display: grid; gap: 4px; width: 100%; text-align: left; margin: 0 0 12px; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); cursor: pointer; }
+.bank-owner-label { font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.bank-owner-amt { font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.bank-owner-amt.neg { color: var(--danger); }
+.bank-owner-sub { font-size: 12.5px; color: var(--muted); }

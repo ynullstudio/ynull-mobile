@@ -2837,20 +2837,29 @@ async function openPaymentForm(partnerId) {
           <label class="field"><span>일자</span><input type="date" name="date" value="${todayISO()}" /></label>
           <label class="field"><span>${word}액</span><input type="number" inputmode="numeric" name="payment" value="" placeholder="0" /></label>
         </div>
+        <div class="field"><span>방법</span>
+          <div class="filter-row pay-method">${['계좌', '현금', '카드', '기타'].map((m, i) =>
+            `<label class="filter-chip${i === 0 ? ' is-active' : ''}"><input type="radio" name="method" value="${m}"${i === 0 ? ' checked' : ''} hidden />${m}</label>`).join('')}</div>
+        </div>
         <div class="form-grid">
           <label class="field"><span>할인</span><input type="number" inputmode="numeric" name="discount" value="" placeholder="0" /></label>
           <label class="field"><span>비고</span><input name="memo" autocomplete="off" /></label>
         </div>
-        <p class="note" style="text-align:left;padding:2px">상품 없이 ${word}·할인만 있는 전표로 저장돼요(데스크탑 [${word} 등록]과 같음). ${isBuyer(partner) ? '미지급' : '미수'} 잔액이 그만큼 줄어요.</p>
+        <p class="note" style="text-align:left;padding:2px">비고 앞에 방법(예: 현금)이 붙어서 저장돼요. 상품 없이 ${word}·할인만 있는 전표로 저장돼요(데스크탑 [${word} 등록]과 같음). ${isBuyer(partner) ? '미지급' : '미수'} 잔액이 그만큼 줄어요.</p>
         <p class="form-error" data-form-error hidden></p>
         <button class="btn-primary" type="submit">${word} 등록</button>
       </form>`,
     after: (body) => {
       const form = body.querySelector(`#${formId}`);
+      form.addEventListener('change', (e) => {
+        if (!e.target.matches('input[name="method"]')) return;
+        form.querySelectorAll('.pay-method .filter-chip').forEach((c) => c.classList.toggle('is-active', c.querySelector('input').checked));
+      });
       form.addEventListener('submit', async (e) => {
         e.preventDefault();
         formErrorShow(form, '');
         const fd = new FormData(form);
+        const method = String(fd.get('method') || '');
         const date = String(fd.get('date') || '');
         if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return formErrorShow(form, '일자를 2026-10-29 형식으로 입력하세요.');
         const payment = Math.round(Number(fd.get('payment')) || 0);
@@ -2859,7 +2868,8 @@ async function openPaymentForm(partnerId) {
         const btn = form.querySelector('button[type="submit"]');
         btn.disabled = true;
         try {
-          const id = await savePaymentSlip({ date, partner, payment, discount, memo: String(fd.get('memo') || '').trim() });
+          const memo = [method && payment ? `${method}${word}` : '', String(fd.get('memo') || '').trim()].filter(Boolean).join(' · ');
+          const id = await savePaymentSlip({ date, partner, payment, discount, memo });
           forget('slips', 'slipIndex', 'ledger');
           toast(`${word} ${won(payment)} 등록 · 전표 #${id}`);
           popSheet();
@@ -3610,8 +3620,8 @@ function showApp(session) {
   document.getElementById('boot').hidden = true;
   document.getElementById('login-view').hidden = true;
   document.getElementById('app-view').hidden = false;
-  switchTab('home');
-  if (typeof bankHandleHash === 'function') bankHandleHash(); // bank.js: …/#bank 로 열면 입출금 붙여넣기
+  // bank.js: …/#bank 로 열면 입출금 붙여넣기 (그 외에는 요약)
+  if (!(typeof bankHandleHash === 'function' && bankHandleHash())) switchTab('home');
 }
 
 function bindLogin() {

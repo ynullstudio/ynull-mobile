@@ -289,14 +289,52 @@ async function bankSaveAliases(map) {
   } catch (e) { /* 이 기기에는 남아 있음 */ }
 }
 
+/* ── 대표자(내 돈 넣기·빼기) ──────────────────────────────────
+   대표가 잔고를 채우거나 빼 간 거래는 거래처 미수와 섞이지 않게 kind='대표자' 거래처 하나에 모은다.
+   입금(대표가 넣음) = payment +, 출금(대표가 뺌) = payment −  → Σpayment = 대표가 넣어 둔 돈(가수금) */
+const OWNER_KIND = '대표자';
+const isOwnerPartner = (p) => Boolean(p && p.kind === OWNER_KIND);
+
+async function bankOwnerName() {
+  try {
+    const { data: rows } = await sb.from('settings').select('key,value').eq('key', 'owner').limit(1);
+    return rows && rows.length ? String(rows[0].value || '').trim() : '';
+  } catch (e) { return ''; }
+}
+
+function bankIsOwnerName(name, ownerName) {
+  const n = bankNorm(name);
+  if (!n) return false;
+  if (n.includes('대표자') || n === '대표') return true;
+  const o = bankNorm(ownerName);
+  return Boolean(o) && (n === o || n.startsWith(o));
+}
+
+async function bankEnsureOwner(partners, ownerName) {
+  const have = partners.find(isOwnerPartner);
+  if (have) return have;
+  const name = `대표자${ownerName ? ` ${ownerName}` : ''}`;
+  const same = partners.find((p) => p.name === name);
+  if (same) return same;
+  const { data: row, error } = await sb.from('partners').insert({
+    name, kind: OWNER_KIND, vat: 0, opening: 0,
+    memo: '은행 입출금 — 입금: 대표가 넣은 돈, 출금: 대표가 뺀 돈 (잔액 = 대표가 넣어 둔 돈)',
+  }).select('id,name,kind,vat,opening').single();
+  if (error) throw error;
+  partners.push(row);
+  forget('partners');
+  return row;
+}
+
 /* ── 거래처 찾기 ───────────────────────────────────────────── */
 function bankFits(tx, p) {
   return tx.kind === '입금' ? !isBuyer(p) : isBuyer(p);
 }
 
-function bankMatchPartner(tx, partners, aliases) {
+function bankMatchPartner(tx, partnersAll, aliases) {
   const n = bankNorm(tx.name);
   if (!n) return null;
+  const partners = partnersAll.filter((p) => !isOwnerPartner(p));
   if (aliases[n]) {
     const p = partners.find((x) => String(x.id) === String(aliases[n]));
     if (p) return p;
@@ -323,7 +361,8 @@ function bankSlipPayment(tx, partner) {
 
 async function bankSaveTx(tx, partner) {
   const word = tx.kind === '입금' ? '입금' : '출금';
-  const memo = [`은행${word}`, tx.name, tx.memo].filter(nonEmpty).join(' · ');
+  const head = isOwnerPartner(partner) ? (tx.kind === '입금' ? '대표자 입금(내 돈 넣음)' : '대표자 출금(내 돈 뺌)') : `은행${word}`;
+  const memo = [head, tx.name, tx.memo].filter(nonEmpty).join(' · ');
   const { data: slip, error } = await sb.from('slips').insert({
     date: tx.date,
     time: tx.time || timeNow(),
@@ -370,6 +409,21 @@ async function renderBank(view, force) {
   ]);
   const partners = byId(ptRes.ok ? ptRes.value : []);
   const recent = recentRes.ok ? recentRes.value : [];
+  const owner = (ptRes.ok ? ptRes.value : []).find(isOwnerPartner);
+  let ownerHTML = '';
+  if (owner) {
+    try {
+      const { data: os } = await sb.from('slips').select('id,payment').eq('partner_id', owner.id);
+      let put = 0; let took = 0;
+      (os || []).forEach((s) => { const v = num(s.payment) || 0; if (v > 0) put += v; else took -= v; });
+      const bal = (num(owner.opening) || 0) * -1 + put - took;
+      ownerHTML = `<button type="button" class="card bank-owner" data-open-ledger="${owner.id}">
+        <span class="bank-owner-label">${bal >= 0 ? '대표자가 빼 가야 할 돈' : '대표자가 더 빼 간 돈 (다시 넣어야 할 돈)'}</span>
+        <span class="bank-owner-amt${bal < 0 ? ' neg' : ''}">${won(Math.abs(bal))}</span>
+        <span class="bank-owner-sub">넣은 돈 ${won(put)} − 뺀 돈 ${won(took)} · 누르면 내역</span>
+      </button>`;
+    } catch (e) { /* 요약만 생략 */ }
+  }
   view.innerHTML = `
     ${segHTML('docs')}
     ${recentRes.ok ? '' : errorHTML(recentRes.error, '은행 기록을 읽지 못했습니다')}
@@ -380,7 +434,9 @@ async function renderBank(view, force) {
       </label>
     </div>
     <p class="note" style="text-align:left">국민 스타뱅킹 입금 알림을 길게 눌러 복사한 뒤 [알림 붙여넣기]를 누르면 입금자 이름으로 거래처를 찾아 입금 전표로 기록해요.
-      일주일에 한 번 거래내역 엑셀을 올리면 빠진 건만 채워요(이미 기록한 건 자동으로 건너뜀).</p>
+      일주일에 한 번 거래내역 엑셀을 올리면 빠진 건만 채워요(이미 기록한 건 자동으로 건너뜀).
+      '대표자입금'이나 대표 이름으로 오간 돈은 거래처 미수와 섞지 않고 '대표자'에 따로 모아요.</p>
+    ${ownerHTML}
     <h3 class="sheet-section-title">은행에서 기록한 입출금</h3>
     <div class="list">${recent.length ? recent.map((s) => bankSlipCard(s, partners)).join('') : emptyHTML('아직 기록한 입출금이 없습니다', '알림을 붙여넣거나 거래내역 엑셀을 올려 보세요')}</div>`;
   const input = view.querySelector('[data-bank-file]');
@@ -391,7 +447,8 @@ function bankSlipCard(s, partners) {
   const tx = bankTxFromSrc(s.src) || {};
   const p = partners.get(s.partner_id);
   const pay = num(s.payment) || 0;
-  const word = s.kind === '매입' ? (pay < 0 ? '환불받음' : '지급') : (pay < 0 ? '환불' : '입금');
+  const word = isOwnerPartner(p) ? (pay < 0 ? '대표 뺌' : '대표 넣음')
+    : s.kind === '매입' ? (pay < 0 ? '환불받음' : '지급') : (pay < 0 ? '환불' : '입금');
   return `<button type="button" class="item-card" data-open-slip="${s.id}">
     <span class="thumb">${initials(p ? p.name : '?')}</span>
     <span class="item-body">
@@ -451,9 +508,10 @@ async function bankOpenFile(file) {
 
 /* ── 확인 시트: 거래마다 거래처를 확인하고 한 번에 기록 ───── */
 async function bankOpenReview(txsIn, source) {
-  const [ptRes, aliases] = await Promise.all([settle(data('partners')), bankAliases()]);
+  const [ptRes, aliases, ownerName] = await Promise.all([settle(data('partners')), bankAliases(), bankOwnerName()]);
   if (!ptRes.ok) { toast('거래처를 읽지 못했습니다', true); return; }
   const partners = ptRes.value.slice().sort((a, b) => String(a.name).localeCompare(String(b.name), 'ko'));
+  const normalPartners = partners.filter((p) => !isOwnerPartner(p));
   const minDate = txsIn.reduce((m, t) => (t.date < m ? t.date : m), txsIn[0].date);
   let existing = [];
   try { existing = await bankExisting(minDate); } catch (e) { toast('기존 전표를 읽지 못했어요. 중복 확인 없이 진행합니다', true); }
@@ -467,11 +525,13 @@ async function bankOpenReview(txsIn, source) {
 
   const rows = txs.map((tx, i) => {
     const done = recorded.find((r) => bankSameTx(r.tx, tx));
-    const partner = bankMatchPartner(tx, partners, aliases);
-    const maybe = !done && manual.find((s) => s.date === tx.date && Math.abs(num(s.payment) || 0) === tx.amount
+    const isOwner = aliases[bankNorm(tx.name)] === 'owner' || (!aliases[bankNorm(tx.name)] && bankIsOwnerName(tx.name, ownerName));
+    const partner = isOwner ? null : bankMatchPartner(tx, partners, aliases);
+    const maybe = !done && !isOwner && manual.find((s) => s.date === tx.date && Math.abs(num(s.payment) || 0) === tx.amount
       && (!partner || String(s.partner_id) === String(partner.id)));
     const hidden = !done && skipped.has(bankTxKey(tx));
-    return { i, tx, done, partner, maybe, hidden, choice: partner ? String(partner.id) : '', on: Boolean(partner) && !maybe && !hidden };
+    const choice = isOwner ? 'owner' : (partner ? String(partner.id) : '');
+    return { i, tx, done, partner, auto: choice, maybe, hidden, choice, on: Boolean(choice) && !maybe && !hidden };
   });
   const todo = rows.filter((r) => !r.done && !r.hidden);
   const doneN = rows.filter((r) => r.done).length;
@@ -479,11 +539,12 @@ async function bankOpenReview(txsIn, source) {
   const formId = `bank-review-${Date.now()}`;
 
   const options = (r) => {
-    const fit = partners.filter((p) => bankFits(r.tx, p));
-    const other = partners.filter((p) => !bankFits(r.tx, p));
+    const fit = normalPartners.filter((p) => bankFits(r.tx, p));
+    const other = normalPartners.filter((p) => !bankFits(r.tx, p));
     const opt = (p) => `<option value="${p.id}"${String(p.id) === r.choice ? ' selected' : ''}>${esc(p.name)}</option>`;
     return `<option value=""${r.choice === '' ? ' selected' : ''}>— 거래처 선택 —</option>
-      <option value="skip"${r.choice === 'skip' ? ' selected' : ''}>개인·기타 (다음부터 숨김)</option>
+      <option value="owner"${r.choice === 'owner' ? ' selected' : ''}>대표자 (${r.tx.kind === '입금' ? '내 돈 넣음' : '내 돈 뺌'})</option>
+      <option value="skip"${r.choice === 'skip' ? ' selected' : ''}>개인·기타 (기록 안 함, 다음부터 숨김)</option>
       ${fit.length ? `<optgroup label="${r.tx.kind === '입금' ? '판매처' : '매입처'}">${fit.map(opt).join('')}</optgroup>` : ''}
       ${other.length ? `<optgroup label="${r.tx.kind === '입금' ? '매입처' : '판매처'}">${other.map(opt).join('')}</optgroup>` : ''}`;
   };
@@ -506,7 +567,7 @@ async function bankOpenReview(txsIn, source) {
       <form class="form-card" id="${formId}" novalidate>
         ${doneN || hiddenN ? `<p class="note" style="text-align:left;padding:2px">${doneN ? `이미 기록한 ${n0(doneN)}건` : ''}${doneN && hiddenN ? ', ' : ''}${hiddenN ? `숨긴 ${n0(hiddenN)}건` : ''}은 건너뛰었어요.</p>` : ''}
         ${todo.length ? `<div class="bank-list">${todo.map(rowHTML).join('')}</div>` : emptyHTML('새로 기록할 입출금이 없어요', '모두 이미 기록되어 있습니다')}
-        <p class="note" style="text-align:left;padding:2px">체크한 건만 입금(판매처)·지급(매입처) 전표로 저장돼요. 거래처를 직접 고르면 그 이름을 기억해 다음부터 자동으로 찾아요.</p>
+        <p class="note" style="text-align:left;padding:2px">체크한 건만 입금(판매처)·지급(매입처) 전표로 저장돼요. '대표자'는 거래처 미수와 따로, 대표가 넣고 뺀 돈으로 쌓여요. 거래처를 직접 고르면 그 이름을 기억해 다음부터 자동으로 찾아요.</p>
         <p class="form-error" data-form-error hidden></p>
         ${todo.length ? '<button class="btn-primary" type="submit" data-bank-save>기록하기</button>' : ''}
       </form>`,
@@ -551,8 +612,15 @@ async function bankOpenReview(txsIn, source) {
         let changedAlias = false;
         let ok = 0;
         const failed = [];
+        let ownerP = null;
+        if (pick.some((r) => r.choice === 'owner')) {
+          try { ownerP = await bankEnsureOwner(partners, ownerName); } catch (err) {
+            btn.disabled = false; paintBtn();
+            return formErrorShow(form, `대표자 칸을 만들지 못했어요: ${err.message || err}`);
+          }
+        }
         for (const r of pick) {
-          const partner = partners.find((p) => String(p.id) === r.choice);
+          const partner = r.choice === 'owner' ? ownerP : partners.find((p) => String(p.id) === r.choice);
           try {
             // 저장 직전에 한 번 더: 다른 기기에서 방금 넣었으면 건너뜀
             const { data: dup } = await sb.from('slips').select('id,src').eq('date', r.tx.date).like('src', `${BANK_SRC}%`);
@@ -560,7 +628,7 @@ async function bankOpenReview(txsIn, source) {
             await bankSaveTx(r.tx, partner);
             ok += 1;
             const n = bankNorm(r.tx.name);
-            if (n && (!r.partner || String(r.partner.id) !== r.choice) && newAlias[n] !== r.choice) {
+            if (n && r.choice !== r.auto && newAlias[n] !== r.choice) {
               newAlias[n] = r.choice;
               changedAlias = true;
             }
@@ -588,15 +656,16 @@ async function bankOpenReview(txsIn, source) {
 /* 주소로 열기: …/#bank  또는  …/#bank=알림문구(URL 인코딩) → 입출금 화면 + 붙여넣기 */
 function bankHandleHash() {
   const h = String(location.hash || '');
-  if (!h.startsWith('#bank')) return;
+  if (!h.startsWith('#bank')) return false;
   const text = h.startsWith('#bank=') ? decodeURIComponent(h.slice(6)) : '';
   try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* 무시 */ }
   state.docsSegment = 'bank';
   switchTab('docs');
   openBankPaste(text);
+  return true;
 }
 
 /* node 테스트용 */
 if (typeof module !== 'undefined') {
-  module.exports = { bankParseText, bankParseAlert, bankParseRows, bankParseWhen, bankSameTx, bankSrcOf, bankTxFromSrc, bankMatchPartner, bankNorm, bankSlipPayment };
+  module.exports = { bankIsOwnerName, bankParseText, bankParseAlert, bankParseRows, bankParseWhen, bankSameTx, bankSrcOf, bankTxFromSrc, bankMatchPartner, bankNorm, bankSlipPayment };
 }
