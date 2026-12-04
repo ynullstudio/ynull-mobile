@@ -1319,3 +1319,28 @@ details.more[open] > summary::after { content: "▴"; }
 .line.is-bad { border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); }
 .line .chip { margin-right: 4px; }
 .line-actions .btn-link { padding: 6px 4px; }
+
+/* ── 입출금 (bank.js) ───────────────────────────────────── */
+.bank-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 4px 0 8px; }
+.bank-file { display: flex; align-items: center; justify-content: center; text-align: center; cursor: pointer; }
+.bank-list { display: grid; gap: 10px; }
+.bank-row { display: flex; gap: 12px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); }
+.bank-check { display: flex; align-items: flex-start; padding-top: 2px; }
+.bank-check input { appearance: auto; -webkit-appearance: checkbox; width: 22px; height: 22px; margin: 0; accent-color: var(--accent); }
+.bank-main { flex: 1; min-width: 0; display: grid; gap: 6px; }
+.bank-top { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
+.bank-name { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bank-amt { font-weight: 800; font-variant-numeric: tabular-nums; color: var(--ok); white-space: nowrap; }
+.bank-row.is-out .bank-amt { color: var(--text); }
+.bank-sub { font-size: 12.5px; color: var(--muted); }
+.bank-warn { font-size: 12.5px; color: var(--warn); background: var(--warn-soft); border-radius: 8px; padding: 6px 8px; }
+.bank-pick select { width: 100%; }
+@media (max-width: 380px) { .bank-actions { grid-template-columns: 1fr; } }
+.bank-owner { display: grid; gap: 4px; width: 100%; text-align: left; margin: 0 0 12px; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); cursor: pointer; }
+.bank-owner-label { font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.bank-owner-amt { font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.bank-owner-amt.neg { color: var(--danger); }
+.bank-owner-sub { font-size: 12.5px; color: var(--muted); }
+.bank-sums { display: grid; gap: 10px; margin: 4px 0 6px; }
+.bank-sums .bank-owner { margin: 0; cursor: default; }
+@media (min-width: 900px) { .bank-sums { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
