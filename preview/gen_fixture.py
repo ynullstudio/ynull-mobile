@@ -63,8 +63,9 @@ def alloc_all(value):
 for i, (code, name, cost, qty, amount, color, size) in enumerate(GROUPS):
     pid = 501 + i
     # 하네스 변형 B: 110 브이넥 슬림 긴팔 원가를 0으로 두고 「원가 미입력」 화면을 본다
-    products.append({"id": pid, "code": code, "name": name, "color": color, "size": size,
-                     "cost": cost, "price": 0, "stock": 0})
+    if code:  # 품번 없는 샘플은 실제 DB처럼 상품 미연결로 둔다 (「품목 미연결」 화면 확인)
+        products.append({"id": pid, "code": code, "name": name, "color": color, "size": size,
+                         "cost": cost, "price": 0, "stock": 0})
     qs, amts = alloc_all(qty), alloc_all(amount)
     for k, (sid, _d, t, _v, _p) in enumerate(weight_slips):
         q, a = qs[k], amts[k]
