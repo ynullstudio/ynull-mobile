@@ -10,7 +10,32 @@
 </style>
 </head>
 <body>
-<!-- 모바일 뷰포트(390×844) 확인용 틀 — 배포 대상 아님 -->
-<iframe src="../index.html" title="Y.POS 모바일 미리보기"></iframe>
+<!--
+  검증용 미리보기 틀 (배포 대상 아님)
+  · 앱(index.html)을 390×844 모바일 뷰포트로 띄운다.
+  · fixture.js 의 고정 데이터로 데이터 계층만 바꿔 끼운다 — 실제 DB 가 아니다.
+  · 화면·계산·클릭 동작은 브랜치의 실제 bank.js / profit.js / styles.css 그대로다.
+-->
+<iframe id="app-frame" src="../index.html" title="Y.POS 모바일 미리보기"></iframe>
+<script src="fixture.js"></script>
+<script>
+(function () {
+  var frame = document.getElementById('app-frame');
+  frame.addEventListener('load', function () {
+    var w = frame.contentWindow;
+    var fx = window.__YPOS_FIXTURE__;
+    var partners = fx.profit.partners;
+    w.data = function (key) { return Promise.resolve(key === 'partners' ? partners : []); };
+    w.profitLoad = function () { return Promise.resolve(fx.profit); };
+    w.bankRows = function () { return Promise.resolve(fx.bankTx); };
+    w.bankCheckAccess = function () { return Promise.resolve(true); };
+    w.state.bankAccess = true;
+    w.showApp({ user: { email: 'preview@ynull.studio' } });
+    w.state.productsSegment = 'list';
+    w.state.docsSegment = 'bank';
+    w.switchTab('docs');
+  });
+})();
+</script>
 </body>
 </html>
