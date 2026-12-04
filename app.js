@@ -712,7 +712,7 @@ function moveCard(mv) {
 
 function segHTML(kind) {
   const active = kind === 'products' ? state.productsSegment : state.docsSegment;
-  const opts = kind === 'products' ? [['list', '상품'], ['moves', '입출고']] : [['slips', '전표'], ['partners', '거래처'], ['recv', '미수']];
+  const opts = kind === 'products' ? [['list', '상품'], ['moves', '입출고']] : [['slips', '전표'], ['partners', '거래처'], ['recv', '미수'], ['bank', '입출금']];
   return `<div class="seg" data-seg="${kind}">${opts.map(([v, l]) =>
     `<button type="button" data-seg-value="${v}" class="${active === v ? 'is-active' : ''}">${l}</button>`).join('')}</div>`;
 }
@@ -936,6 +936,11 @@ async function renderDocs(force) {
   if (state.docsSegment === 'recv') {
     if (!state.data.ledger) view.innerHTML = skeletonList(4);
     await renderReceivables(view, force);
+    return;
+  }
+  if (state.docsSegment === 'bank') {
+    view.innerHTML = skeletonList(4);
+    await renderBank(view, force); // bank.js
     return;
   }
   if (!state.data.slips) view.innerHTML = skeletonList(4);
@@ -3446,6 +3451,7 @@ function handleSharedAction(e) {
   if ((el = act('[data-pending-doc]'))) { openPendingList(el.dataset.pendingDoc); return true; }
   if ((el = act('[data-push-slip]'))) { openSlip(el.dataset.pushSlip); return true; }
   if ((el = act('[data-new-slip-for]'))) { openNewSlip({ partnerId: el.dataset.newSlipFor }); return true; }
+  if ((el = act('[data-bank-paste]'))) { openBankPaste(); return true; } // bank.js
 
   const step = e.target.closest('[data-step]');
   if (step) {
@@ -3605,6 +3611,7 @@ function showApp(session) {
   document.getElementById('login-view').hidden = true;
   document.getElementById('app-view').hidden = false;
   switchTab('home');
+  if (typeof bankHandleHash === 'function') bankHandleHash(); // bank.js: …/#bank 로 열면 입출금 붙여넣기
 }
 
 function bindLogin() {
