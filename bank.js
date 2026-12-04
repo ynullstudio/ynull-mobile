@@ -738,10 +738,7 @@ async function bankHandleViewClick(e) {
   }
 }
 
-const bankViewNode = document;
-if (bankViewNode) {
-  bankViewNode.addEventListener('click', (e) => { bankHandleViewClick(e).catch(() => {}); }, true);
-}
+document.addEventListener('click', (e) => { bankHandleViewClick(e).catch(() => {}); }, true);
 
 function bankCopySql() {
   const email = (state.session && state.session.user && state.session.user.email) || '';
