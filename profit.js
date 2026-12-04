@@ -338,8 +338,11 @@ function profitCalc(month, ctx) {
     slipRows.push({ slip, total, itemCount: its.length });
 
     if (!its.length) {
-      noItemCount += 1;
-      noItemAmount += total;
+      /* 0원 전표(입금·지급)는 원가를 잡을 매출이 아니므로 제외 */
+      if (Math.abs(total) > 0) {
+        noItemCount += 1;
+        noItemAmount += total;
+      }
       return;
     }
 
@@ -609,7 +612,7 @@ function profitRowHtml(row, calc) {
       <button type="button" class="btn-ghost btn-inline pnl-subbtn" data-profit-shared-edit>공동 지출 입력 · 수정</button>
     </div>`;
   }
-  return `<div class="pnl-row${row.cls ? ' ' + row.cls : ''}${profitTone(row.value)}">
+  return `<div class="pnl-row${row.cls ? ' ' + row.cls : ''}${row.deduct ? '' : profitTone(row.value)}">
     <div class="pnl-line">
       <span class="pnl-label">${esc(row.label)}${row.tag || ''}</span>
       <span class="pnl-amounts"><span class="pnl-amount">${amount}</span>${toggle}${action}</span>
@@ -637,6 +640,7 @@ function profitRows(calc) {
       value: -calc.cost,
       note: `${pathNote} · ${n0(calc.saleQty)}장 중 ${n0(calc.costedQty)}장에 원가 반영 (${profitPctText(rate.cost)})`,
       action: 'cost',
+      deduct: true,
     },
     {
       label: '마진',
@@ -649,6 +653,7 @@ function profitRows(calc) {
       value: -calc.shared,
       note: sharedNote,
       expandable: true,
+      deduct: true,
       hint: '디자이너와 공동 부담(마진에서 먼저 공제 → 65:35로 간접 분담)',
     },
     {
@@ -660,6 +665,7 @@ function profitRows(calc) {
     {
       label: `세금 (전체 이익의 ${profitPctText(settings.taxRate, settings.taxRate % 1 ? 1 : 0)})`,
       value: -calc.tax,
+      deduct: true,
       note: calc.totalProfit > 0
         ? `전체 이익 × ${profitPctText(settings.taxRate, settings.taxRate % 1 ? 1 : 0)} · 소득세 추정`
         : '이익이 없어 0원',
@@ -667,6 +673,7 @@ function profitRows(calc) {
     {
       label: '부가세',
       value: -calc.vat,
+      deduct: true,
       note: `매출세액 ${won(calc.vatOut)} − 매입세액 ${won(calc.vatIn)}${calc.sharedVat ? ` (전표 ${won(calc.vatInSlips)} + 공동 지출 ${won(calc.sharedVat)})` : ''}${calc.vatEstimated ? ' · 추정' : ''}${calc.vat < 0 ? ' · 환급 예상' : ''}`,
       action: 'vat',
       tag: calc.vatEstimated ? '<span class="pnl-tag">추정</span>' : '',
