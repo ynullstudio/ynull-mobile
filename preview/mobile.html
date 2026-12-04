@@ -46,6 +46,8 @@
     }
   }
   frame.addEventListener('load', function () { setTimeout(wire, 400); });
+  var mh = /[?&]h=(\d+)/.exec(location.search);
+  if (mh) frame.style.height = Number(mh[1]) + 'px';
 })();
 </script>
 </body>
