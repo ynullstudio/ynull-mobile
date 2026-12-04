@@ -85,27 +85,40 @@ const profitRound = (value) => {
   return n < 0 ? -Math.round(-n) : Math.round(n);
 };
 
-/* ── 생산 라인 구분 (2026-12-04 대표님 지시) ──────────────────
-   「디자이너랑 나누는 기준에서 다이마루는 100% 내 수익이고, 디자이너는 데님·직기
-     상품 안에서만 수익을 나눠」
-   · 다이마루 = 환편 니트 라인(맨투맨·반팔·긴팔·후드). 품번 3자리(100~999).
-   · 데님·직기 = 데님·팬츠·자켓 등 직기 라인. 품번 4자리(1000·2000번대).
-   · 품번이 겹쳐 쓰인 품목이 있습니다 — 프리마리오 카펜터 데님팬츠(100·101),
-     트렌디 플리츠 팬츠(101), 아카이브 오프숄더 맨투맨(101). 그래서 상품명 키워드를
-     먼저 보고, 이름으로 갈리지 않을 때만 품번 첫 자리로 판단합니다. */
+/* ── 카테고리 (2026-12-04 대표님 지시) ───────────────────────
+   「직기랑, 데님, 아니면 다이마루, 니트, 이런 식으로 카테고리 정할 수 있게」
+   상품마다 대표님이 카테고리를 직접 정하고(products.category 에 저장 → 다른 기기에서도 유지),
+   저장된 값이 없을 때만 소재·품번 규칙으로 자동 판정합니다.
+   · 분배 기준은 카테고리 단위 — 데님·직기는 디자이너와 35:65, 나머지는 100% 대표님.
+     (어느 카테고리가 분배 대상인지는 수익 설정의 카테고리 목록에서 켜고 끕니다.)
+   · 자동 판정 순서: ① 편물(니트) 소재 단어 → 다이마루 → ② 직물 소재·직기 단어 → 데님/직기
+     → ③ 이름으로 안 갈리면 품번(3자리 100~999 = 다이마루, 4자리 = 직기, 데님 단어가 있으면 데님).
+     「와이드」·「벨트고리」 같은 실루엣 단어는 판정에 쓰지 않습니다. */
+const PROFIT_CATS = ['다이마루', '데님', '직기', '기타'];
+const PROFIT_CAT_SPLIT_DEFAULT = { '다이마루': false, '데님': true, '직기': true, '기타': false };
 const PROFIT_LINE = { daimaru: '다이마루', woven: '데님·직기' };
-const PROFIT_WOVEN_RE = /데님|팬츠|슬랙스|자켓|점퍼|코트|직기|치노|조거|카프리|바이커|앵클|벨벳/i;
-const PROFIT_DAIMARU_RE = /맨투맨|티셔츠|반팔|긴팔|후드|니트|스웨트|가디건|원피스|나시|탑/i;
+const PROFIT_KNIT_RE = /양기모|기모|골지|니트|스웨트|맨투맨|후드|반팔|긴팔|티셔츠|나시|카디건|가디건|원피스/i;
+const PROFIT_DENIM_RE = /데님|청바지|진청|연청/i;
+const PROFIT_WOVEN_RE = /데님|청바지|진청|연청|트윌|슬랙스|자켓|직기|카프리|바이커|앵클|플리츠/i;
 
-function profitLineOf(code, name) {
+function profitCatAuto(code, name) {
   const nm = String(name || '');
-  if (PROFIT_WOVEN_RE.test(nm)) return PROFIT_LINE.woven;
-  if (PROFIT_DAIMARU_RE.test(nm)) return PROFIT_LINE.daimaru;
+  if (PROFIT_KNIT_RE.test(nm)) return '다이마루';
+  if (PROFIT_WOVEN_RE.test(nm)) return PROFIT_DENIM_RE.test(nm) ? '데님' : '직기';
   const head = String(code || '').split('-')[0].replace(/[^0-9]/g, '');
   const n = Number(head);
-  if (!Number.isFinite(n) || n <= 0) return PROFIT_LINE.woven;
-  return n >= 100 && n < 1000 ? PROFIT_LINE.daimaru : PROFIT_LINE.woven;
+  if (!Number.isFinite(n) || n <= 0) return '직기';
+  return n >= 100 && n < 1000 ? '다이마루' : '직기';
 }
+
+/* 대표님이 저장한 카테고리 → 없으면 자동 판정 */
+function profitCatOf(product, code, name) {
+  const saved = product ? String(product.category || '').trim() : '';
+  if (PROFIT_CATS.includes(saved)) return saved;
+  return profitCatAuto((product && product.code) || code || '', (product && product.name) || name || '');
+}
+
+const profitLineOf = profitCatAuto;
 
 function profitCardManualOf(src) {
   const saved = src && typeof src === 'object' ? src : {};
@@ -130,11 +143,36 @@ function profitSettings() {
        예전 설정(cardMonthly)은 기본값 1,200,000만 자동으로 넘기고, 직접 바꾼 값만 수동으로 살립니다. */
     cardManual: profitCardManualOf(src),
     leaseCash: profitMoney(src.leaseCash, PROFIT_DEFAULTS.leaseCash),
+    /* 카테고리별 디자이너 분배 여부 — { '다이마루': false, '데님': true, '직기': true, '기타': false } */
+    catSplit: profitCatSplitOf(src.catSplit),
   };
+}
+
+/* 카테고리 분배 대상 목록 (저장값 + 기본값) */
+function profitCatSplitOf(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const out = {};
+  PROFIT_CATS.forEach((cat) => {
+    out[cat] = src[cat] === undefined || src[cat] === null
+      ? PROFIT_CAT_SPLIT_DEFAULT[cat] === true
+      : src[cat] === true;
+  });
+  return out;
+}
+
+const profitCatSplit = (settings) => profitCatSplitOf(settings && settings.catSplit);
+const profitCatIsSplit = (settings, cat) => profitCatSplit(settings)[cat] === true;
+
+/* 분배 대상 카테고리 이름 묶음 — 예: 「데님·직기」 / 「다이마루·기타」 */
+function profitCatNames(settings, wantSplit) {
+  const split = profitCatSplit(settings);
+  const hit = PROFIT_CATS.filter((cat) => (split[cat] === true) === Boolean(wantSplit));
+  return hit.length ? hit.join('·') : (wantSplit ? '분배 대상' : '대표님 100%');
 }
 
 function profitSaveSettings(patch) {
   const next = Object.assign(profitSettings(), patch || {});
+  if (patch && patch.catSplit) next.catSplit = Object.assign({}, next.catSplit, patch.catSplit);
   profitWrite(PROFIT_STORE.settings, next);
   return next;
 }
@@ -318,7 +356,7 @@ loaders.profitSlips = () => fetchAll('slips', (q) => q
   .order('id', { ascending: true }));
 
 loaders.profitItems = () => fetchAll('slip_items', (q) => q
-  .select('slip_id,product_id,code,name,color,size,qty,price,amount')
+  .select('id,slip_id,product_id,code,name,color,size,qty,price,amount')
   .order('id', { ascending: true }));
 
 async function profitLoad(force) {
@@ -340,43 +378,177 @@ async function profitLoad(force) {
 /* ── 품목 ↔ 상품 연결 ───────────────────────────────────────── */
 const profitItemKey = (x) => [x.code || '', x.color || '', x.size || ''].join('|');
 
+/* 색상·사이즈로만 갈라져 전표 품목이 상품에 안 붙는 일을 줄입니다.
+   품명에서 색·사이즈 토큰을 떼어낸 「품번+정규화 품명」 키로도 맞춰 봅니다. */
+const PROFIT_SIZE_TOKENS = new Set(['xs', 's', 'm', 'l', 'xl', 'xxl', 'xxxl', '2xl', '3xl', '4xl', 'free', '프리', 'f',
+  '숏', '롱', '숏s', '숏m', '숏l', '롱s', '롱m', '롱l', '숏xs', '롱xs', '숏xl', '롱xl', '기본', '정']);
+const PROFIT_COLOR_TOKENS = new Set(['블랙', '검정', '흑', '화이트', '흰색', '아이보리', '크림', '베이지', '브라운', '카키',
+  '네이비', '레드', '빨강', '핑크', '그레이', '회색', '차콜', '연청', '흑청', '진청', '청', '아이', '소라', '하늘', '멜란지',
+  '노랑', '옐로', '그린', '민트', '퍼플', '버건디', '와인', '오렌지', '코랄', '라벤더', '스카이', '데님', '딥블루', '인디고',
+  '애쉬', '샌드', '모카', '오트밀', '샴페인', '실버', '골드', '블루', '카멜', '버터', '라이트', '다크']);
+
+function profitNormName(value) {
+  const tokens = String(value || '')
+    .toLowerCase()
+    .replace(/[\(\)\[\]{}·,._\-\/\\|:;'"!?]/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean)
+    /* 색·사이즈·숫자만 있는 토큰은 품명 비교에서 뺀다 */
+    .filter((t) => !PROFIT_SIZE_TOKENS.has(t) && !PROFIT_COLOR_TOKENS.has(t) && !/^\d+$/.test(t));
+  return tokens.join(' ');
+}
+
+function profitNormalizeCode(value) {
+  return String(value || '').trim().toLowerCase().replace(/\s+/g, '');
+}
+
 function profitProductMaps(products) {
   const byId = new Map();
   const byKey = new Map();
+  const byCode = new Map();
+  const byName = new Map();
   (products || []).forEach((p) => {
     if (!byId.has(p.id)) byId.set(p.id, p);
     const k = profitItemKey(p);
     if (!byKey.has(k)) byKey.set(k, []);
     byKey.get(k).push(p);
+    const code = profitNormalizeCode(p.code);
+    if (code) {
+      if (!byCode.has(code)) byCode.set(code, []);
+      byCode.get(code).push(p);
+    }
+    const nm = profitNormName(p.name);
+    if (nm) {
+      if (!byName.has(nm)) byName.set(nm, []);
+      byName.get(nm).push(p);
+    }
   });
-  return { byId, byKey };
+  return { byId, byKey, byCode, byName };
+}
+
+/* 같은 후보들이 원가까지 같으면 색상만 달라도 안심하고 붙일 수 있습니다 */
+function profitSameCost(list) {
+  const costs = new Set((list || []).map((p) => Number(p.cost) || 0));
+  return costs.size === 1 ? Number((list || [])[0].cost) || 0 : null;
+}
+
+function profitPickByColorSize(list, item) {
+  if (!list || !list.length) return null;
+  const color = String(item.color || '').trim();
+  const size = String(item.size || '').trim();
+  let pool = list;
+  if (color) {
+    const hit = pool.filter((p) => String(p.color || '').trim() === color);
+    if (hit.length) pool = hit;
+  }
+  if (size) {
+    const hit = pool.filter((p) => String(p.size || '').trim() === size);
+    if (hit.length) pool = hit;
+  }
+  return pool.length === 1 ? pool[0] : null;
+}
+
+/* 자동 매칭 해제 목록 — 계산에서만 빼고 전표·상품은 건드리지 않습니다(이 기기 설정) */
+let PROFIT_IGNORE_CACHE = null;
+function profitReadIgnore() {
+  const saved = profitRead(PROFIT_STORE.settings, {});
+  const list = saved && Array.isArray(saved.matchIgnore) ? saved.matchIgnore : [];
+  return list.map((x) => Number(x)).filter((x) => Number.isFinite(x));
+}
+function profitIsIgnored(id) {
+  if (id === null || id === undefined) return false;
+  const list = PROFIT_IGNORE_CACHE || profitReadIgnore();
+  return list.includes(Number(id));
+}
+function profitIgnoreMatch(ids) {
+  const saved = profitRead(PROFIT_STORE.settings, {});
+  const base = saved && typeof saved === 'object' ? saved : {};
+  const cur = new Set(profitReadIgnore());
+  (ids || []).forEach((id) => { if (id !== null && id !== undefined) cur.add(Number(id)); });
+  profitWrite(PROFIT_STORE.settings, Object.assign({}, base, { matchIgnore: Array.from(cur) }));
+  PROFIT_IGNORE_CACHE = Array.from(cur);
+}
+
+/* 자동 매칭 — ① 저장된 product_id ② 품번+색+사이즈 ③ 품번(색상 무시) ④ 정규화 품명
+   반환: { product, kind: 'id'|'key'|'code'|'name'|'none', reason, confident, candidates }
+   kind 가 id 가 아니면 「자동 매칭」으로 화면에 표시하고 근거를 같이 보여 줍니다. */
+function profitMatchProduct(item, maps) {
+  const pid = item.product_id;
+  if (pid !== null && pid !== undefined && maps.byId.has(pid)) {
+    return { product: maps.byId.get(pid), kind: 'id', reason: '전표에 연결됨', confident: true, candidates: [] };
+  }
+  const keyList = maps.byKey.get(profitItemKey(item));
+  if (keyList && keyList.length) {
+    if (keyList.length === 1) return { product: keyList[0], kind: 'key', reason: '품번·색·사이즈 일치', confident: true, candidates: keyList };
+    const sameName = keyList.filter((p) => String(p.name || '') === String(item.name || ''));
+    if (sameName.length === 1) return { product: sameName[0], kind: 'key', reason: '품번·품명 일치', confident: true, candidates: sameName };
+  }
+  if (profitIsIgnored(item.id)) {
+    return { product: null, kind: 'none', reason: '자동 매칭 해제됨', confident: false, candidates: [] };
+  }
+  const code = profitNormalizeCode(item.code);
+  if (code && maps.byCode.has(code)) {
+    const list = maps.byCode.get(code);
+    if (list.length === 1) return { product: list[0], kind: 'code', reason: `품번 ${item.code}`, confident: true, candidates: list };
+    const byName = list.filter((p) => profitNormName(p.name) === profitNormName(item.name));
+    if (byName.length === 1) return { product: byName[0], kind: 'code', reason: `품번 ${item.code} · 품명 일치`, confident: true, candidates: byName };
+    const same = profitSameCost(list);
+    if (same !== null) {
+      return { product: list[0], kind: 'code', reason: `품번 ${item.code} · 색상만 다름 (원가 같음)`, confident: true, candidates: list };
+    }
+    const picked = profitPickByColorSize(list, item);
+    if (picked) return { product: picked, kind: 'code', reason: `품번 ${item.code} · 색·사이즈 일치`, confident: true, candidates: list };
+    return { product: null, kind: 'none', reason: `품번 ${item.code} 후보 ${list.length}개 — 원가가 달라 선택 필요`, confident: false, candidates: list };
+  }
+  const nm = profitNormName(item.name);
+  if (nm && maps.byName.has(nm)) {
+    const list = maps.byName.get(nm);
+    if (list.length === 1) return { product: list[0], kind: 'name', reason: '품명 일치 (색상만 다름)', confident: true, candidates: list };
+    const same = profitSameCost(list);
+    if (same !== null) return { product: list[0], kind: 'name', reason: `품명 일치 · 후보 ${list.length}개 (원가 같음)`, confident: true, candidates: list };
+    const picked = profitPickByColorSize(list, item);
+    if (picked) return { product: picked, kind: 'name', reason: '품명·색·사이즈 일치', confident: true, candidates: list };
+    return { product: null, kind: 'none', reason: `품명 후보 ${list.length}개 — 원가가 달라 선택 필요`, confident: false, candidates: list };
+  }
+  /* 품명 한쪽이 다른 쪽을 통째로 담고 있을 때만 (예: 「트렌디 스트라이프 데님」↔「트렌디 스트라이프 데님 팬츠」) */
+  if (nm.length >= 6) {
+    const hit = [];
+    maps.byName.forEach((list, keyName) => {
+      if (keyName.length < 4) return;
+      if (keyName.includes(nm) || nm.includes(keyName)) hit.push(...list);
+    });
+    const uniq = Array.from(new Map(hit.map((p) => [p.id, p])).values());
+    if (uniq.length === 1) return { product: uniq[0], kind: 'name', reason: '품명 부분 일치', confident: false, candidates: uniq };
+    if (uniq.length > 1) {
+      const same = profitSameCost(uniq);
+      return { product: same !== null ? uniq[0] : null, kind: same !== null ? 'name' : 'none',
+        reason: `품명 부분 일치 후보 ${uniq.length}개`, confident: same !== null, candidates: uniq };
+    }
+  }
+  return { product: null, kind: 'none', reason: '맞는 상품 없음', confident: false, candidates: [] };
 }
 
 function profitResolveProduct(item, maps) {
-  if (item.product_id !== null && item.product_id !== undefined && maps.byId.has(item.product_id)) {
-    return maps.byId.get(item.product_id);
-  }
-  const list = maps.byKey.get(profitItemKey(item));
-  if (!list || !list.length) return null;
-  if (list.length === 1) return list[0];
-  const sameName = list.filter((p) => String(p.name || '') === String(item.name || ''));
-  return sameName.length === 1 ? sameName[0] : null;
+  return profitMatchProduct(item, maps).product;
 }
 
 /* 상품 원가(a) 또는 매입 전표 역산(b) 단가 */
 function profitUnitCost(item, costPath, maps, buyAvg) {
-  const product = profitResolveProduct(item, maps);
+  const match = profitMatchProduct(item, maps);
+  const product = match.product;
   if (costPath === 'b') {
     const bucket = product ? `p${product.id}` : `k${profitItemKey(item)}`;
     const avg = buyAvg.get(bucket);
-    return { unit: avg && avg > 0 ? avg : null, product, source: avg && avg > 0 ? '매입 평균' : '매입 이력 없음' };
+    return { unit: avg && avg > 0 ? avg : null, product, match, source: avg && avg > 0 ? '매입 평균' : '매입 이력 없음' };
   }
   const cost = product ? Number(product.cost) : NaN;
   const hasCost = Number.isFinite(cost) && cost > 0;
+  const auto = match.kind !== 'id' && match.kind !== 'key';
   return {
     unit: hasCost ? cost : null,
     product,
-    source: !product ? '품목 미연결' : hasCost ? '상품 원가' : '상품 원가 없음',
+    match,
+    source: !product ? '품목 미연결' : hasCost ? (auto ? `${match.reason} · 상품 원가` : '상품 원가') : '상품 원가 없음',
   };
 }
 
@@ -408,6 +580,7 @@ function profitBuyAverage(ctx, endDate, maps) {
 /* ── 계산 ──────────────────────────────────────────────────── */
 function profitCalc(month, ctx) {
   const settings = ctx.settings || profitSettings();
+  PROFIT_IGNORE_CACHE = profitReadIgnore();
   const bounds = profitMonthBounds(month);
   const inRange = (d) => d && d >= bounds.start && d <= bounds.end;
   const kindOf = (s) => String(s.kind || '').trim();
@@ -434,14 +607,16 @@ function profitCalc(month, ctx) {
   let noItemCount = 0;
   let noItemAmount = 0;
 
-  /* 다이마루 / 데님·직기 — 같은 순환 안에서 함께 쌓습니다 */
-  const lineQty = { daimaru: 0, woven: 0 };
-  const lineAmount = { daimaru: 0, woven: 0 };
-  const lineCost = { daimaru: 0, woven: 0 };
+  /* 카테고리별(다이마루·데님·직기·기타) — 같은 순환 안에서 함께 쌓습니다 */
+  const catQty = {};
+  const catAmount = {};
+  const catCost = {};
+  PROFIT_CATS.forEach((cat) => { catQty[cat] = 0; catAmount[cat] = 0; catCost[cat] = 0; });
 
   const groups = new Map();
   const misses = [];
   const costTargets = new Map();
+  const autoMatched = new Map();
   const negativeSlips = [];
   const slipRows = [];
 
@@ -482,15 +657,15 @@ function profitCalc(month, ctx) {
         cost: 0,
         unit: resolved.unit,
         missed: 0,
-        line: profitLineOf((product && product.code) || item.code || '', (product && product.name) || item.name || ''),
+        cat: profitCatOf(product, item.code, item.name),
       };
-      const lineKey = group.line === PROFIT_LINE.daimaru ? 'daimaru' : 'woven';
+      const cat = group.cat;
 
       saleQty += qty;
       group.qty += qty;
       group.amount += amount;
-      lineQty[lineKey] += qty;
-      lineAmount[lineKey] += amount;
+      catQty[cat] += qty;
+      catAmount[cat] += amount;
 
       if (resolved.unit === null) {
         missQty += qty;
@@ -515,11 +690,15 @@ function profitCalc(month, ctx) {
           name: (product && product.name) || item.name || '',
           color: item.color || '',
           size: item.size || '',
-          line: lineKey,
+          cat,
+          productCode: (product && product.code) || item.code || '',
+          productName: (product && product.name) || item.name || '',
+          itemIds: [],
           qty: 0,
           amount: 0,
           lines: 0,
         };
+        if (item.id !== undefined && item.id !== null) target.itemIds.push(item.id);
         target.qty += qty;
         target.amount += amount;
         target.lines += 1;
@@ -530,8 +709,31 @@ function profitCalc(month, ctx) {
         costedQty += qty;
         slipCost += lineCostValue;
         group.cost += lineCostValue;
-        lineCost[lineKey] += lineCostValue;
+        catCost[cat] += lineCostValue;
         if (group.unit === null || group.unit === undefined) group.unit = resolved.unit;
+        /* 품번·품명으로 자동 붙은 줄 — 화면에 근거와 함께 보여 주고 바로 「연결로 저장」할 수 있게 모아 둡니다 */
+        const mm = resolved.match;
+        if (mm && (mm.kind === 'code' || mm.kind === 'name') && product) {
+          const aKey = `${mm.kind}|${product.id}|${mm.reason}`;
+          const row = autoMatched.get(aKey) || {
+            key: aKey,
+            kind: mm.kind,
+            reason: mm.reason,
+            productId: product.id,
+            code: product.code || item.code || '',
+            name: product.name || item.name || '',
+            itemCode: item.code || '',
+            itemName: item.name || '',
+            itemIds: [],
+            qty: 0,
+            amount: 0,
+            unit: resolved.unit,
+          };
+          if (item.id !== undefined && item.id !== null) row.itemIds.push(item.id);
+          row.qty += qty;
+          row.amount += amount;
+          autoMatched.set(aKey, row);
+        }
       }
       groups.set(key, group);
     });
@@ -627,25 +829,38 @@ function profitCalc(month, ctx) {
   const tax = totalProfit > 0 ? Math.round(totalProfit * (settings.taxRate / 100)) : 0;
   const afterTax = totalProfit - tax;
 
-  /* 라인 분리 — 전체 마진 = 다이마루 마진 + 데님·직기 마진 (1원도 새지 않도록 나머지를 데님·직기에) */
-  const daimaru = {
-    qty: Math.round(lineQty.daimaru),
-    supply: Math.round(lineAmount.daimaru),
-    cost: Math.round(lineCost.daimaru),
-    margin: profitRound(lineAmount.daimaru - lineCost.daimaru),
+  /* 카테고리 집계 — 분배 대상(데님·직기)과 대표님 100%(다이마루·기타)로 나눕니다.
+     전체 마진 = 분배 대상 마진 + 대표님 100% 마진 (1원도 새지 않도록 나머지를 분배 대상에) */
+  const cats = PROFIT_CATS.map((cat) => ({
+    cat,
+    split: profitCatIsSplit(settings, cat),
+    qty: Math.round(catQty[cat] || 0),
+    supply: Math.round(catAmount[cat] || 0),
+    cost: Math.round(catCost[cat] || 0),
+    margin: profitRound((catAmount[cat] || 0) - (catCost[cat] || 0)),
+  }));
+  const sumCats = (list) => list.reduce((a, c) => ({
+    qty: a.qty + c.qty,
+    supply: a.supply + c.supply,
+    cost: a.cost + c.cost,
+    margin: a.margin + c.margin,
+  }), { qty: 0, supply: 0, cost: 0, margin: 0 });
+  const ownerOnly = sumCats(cats.filter((c) => !c.split));
+  const splitOnly = {
+    qty: saleQty - ownerOnly.qty,
+    supply: supply - ownerOnly.supply,
+    cost: cost - ownerOnly.cost,
+    margin: margin - ownerOnly.margin,
   };
-  const woven = {
-    qty: saleQty - daimaru.qty,
-    supply: supply - daimaru.supply,
-    cost: cost - daimaru.cost,
-    margin: margin - daimaru.margin,
-  };
+  /* 화면 호환 — daimaru = 대표님 100% 몫, woven = 분배 대상 */
+  const daimaru = ownerOnly;
+  const woven = splitOnly;
 
-  /* 다이마루는 100% 대표님 몫 — 세금만 빼고 디자이너와 나누지 않습니다.
-     디자이너는 데님·직기 세후 풀에서만 나누고, 둘의 합이 세후 이익과 1원까지 맞도록
-     대표님 몫을 「세후 이익 − 디자이너 몫」으로 잡습니다. */
+  /* 대표님 100% 카테고리(다이마루·기타)는 세금만 빼고 디자이너와 나누지 않습니다.
+     디자이너는 분배 대상 카테고리(데님·직기) 세후 풀에서만 나누고, 둘의 합이 세후 이익과
+     1원까지 맞도록 대표님 몫을 「세후 이익 − 디자이너 몫」으로 잡습니다. */
   const taxRate = settings.taxRate / 100;
-  const daimaruShare = daimaru.margin > 0 ? profitRound(daimaru.margin * (1 - taxRate)) : daimaru.margin;
+  const daimaruShare = ownerOnly.margin > 0 ? profitRound(ownerOnly.margin * (1 - taxRate)) : ownerOnly.margin;
   const wovenPool = afterTax - daimaruShare;
   const designer = profitRound(wovenPool * (settings.designerRate / 100));
   const owner = afterTax - designer;
@@ -690,6 +905,8 @@ function profitCalc(month, ctx) {
     margin,
     daimaru,
     woven,
+    cats,
+    ownerOnly,
     daimaruShare,
     wovenPool,
     shared,
@@ -723,6 +940,7 @@ function profitCalc(month, ctx) {
     },
     groups: Array.from(groups.values()).sort((a, b) => b.amount - a.amount),
     misses,
+    autoMatched: Array.from(autoMatched.values()).sort((a, b) => b.amount - a.amount),
     costTargets: Array.from(costTargets.values()).sort((a, b) => b.amount - a.amount),
     negativeSlips,
     vatRows,
@@ -771,6 +989,7 @@ function profitMonthBar(calc, months, month) {
 function profitHero(calc) {
   const { net, owner, settings, lease, card, totalExpense, afterTax, designer } = calc;
   const oRate = profitPctText(100 - settings.designerRate, 0);
+  const ownerCats = profitCatNames(settings, false);
   const note = `세후 ${profitAmount(afterTax)} − 디자이너 ${profitAmount(designer)} − 리스 ${profitAmount(lease)} − 카드 ${profitAmount(card)}`;
   const warnLines = [];
   if (calc.negativeSlips.length) {
@@ -789,7 +1008,7 @@ function profitHero(calc) {
     </div>
     <strong class="pnl-net">${profitAmount(net)}</strong>
     <div class="pnl-hero-sub">
-      <div><span>남은 금액 · 내 ${oRate} + 다이마루</span><b>${profitAmount(owner)}</b></div>
+      <div><span>남은 금액 · 내 ${oRate} + ${esc(ownerCats)}</span><b>${profitAmount(owner)}</b></div>
       <div><span>총 지출</span><b>${profitAmount(totalExpense)}</b></div>
     </div>
     <p class="pnl-hero-note">${note}${calc.deficit ? ' <span class="pnl-deficit">적자</span>' : ''}</p>
@@ -838,6 +1057,9 @@ function profitRows(calc) {
   const fixBtn = fixCount
     ? `<button type="button" class="pnl-fixbtn" data-profit-fix-cost>원가 미입력 ${n0(fixCount)}건 · 입력하기${profitIcon.chevron}</button>`
     : '';
+  const ownerCats = profitCatNames(settings, false);
+  const splitCats = profitCatNames(settings, true);
+  const catNote = calc.cats.filter((c) => c.qty || c.supply || c.cost).map((c) => `${esc(c.cat)} ${profitShort(c.margin)}`).join(' · ');
 
   /* 1층 — 사업 손익(디자이너와 공동): 1~4단계 */
   const bizRows = [
@@ -857,7 +1079,8 @@ function profitRows(calc) {
     {
       label: '마진',
       value: calc.margin,
-      note: `매출 ${profitShort(calc.supply)} − 원가 ${profitShort(calc.cost)} · 마진율 ${profitPctText(rate.margin)}<br />다이마루 ${profitAmount(calc.daimaru.margin)} <i class="pnl-mini">내 100%</i> + 데님·직기 ${profitAmount(calc.woven.margin)}`,
+      note: `매출 ${profitShort(calc.supply)} − 원가 ${profitShort(calc.cost)} · 마진율 ${profitPctText(rate.margin)}<br />${catNote || '카테고리별 0원'}`,
+      afterHtml: `<button type="button" class="pnl-fixbtn" data-profit-cats>카테고리별 보기 · 직접 바꾸기${profitIcon.chevron}</button>`,
       cls: 'is-key',
     },
     {
@@ -890,26 +1113,26 @@ function profitRows(calc) {
       tag: calc.afterTaxDeficit ? '<span class="pnl-tag is-danger">적자</span>' : '',
     },
     {
-      label: `다이마루 (내 100%)`,
+      label: `${ownerCats} (내 100%)`,
       value: calc.daimaruShare,
-      note: `다이마루 마진 ${profitAmount(calc.daimaru.margin)} × (1 − 세율 ${tRate}) · 디자이너와 나누지 않습니다`,
+      note: `${ownerCats} 마진 ${profitAmount(calc.daimaru.margin)} × (1 − 세율 ${tRate}) · 디자이너와 나누지 않습니다`,
       cls: 'is-split',
     },
     {
-      label: '데님·직기 세후 풀',
+      label: `${splitCats} 세후 풀`,
       value: calc.wovenPool,
-      note: `세후 이익 ${profitShort(calc.afterTax)} − 다이마루 ${profitShort(calc.daimaruShare)} · 이 금액만 디자이너와 나눔`,
+      note: `세후 이익 ${profitShort(calc.afterTax)} − ${ownerCats} ${profitShort(calc.daimaruShare)} · 이 금액만 디자이너와 나눔`,
       cls: 'is-split',
     },
     {
       label: `직원월급 (디자이너 ${dRate})`,
       value: calc.designer,
-      note: `데님·직기 세후 풀 ${profitShort(calc.wovenPool)}의 ${dRate} (다이마루 100% 대표님) — 리스료·카드값은 디자이너 몫에 들어가지 않습니다`,
+      note: `${splitCats} 세후 풀 ${profitShort(calc.wovenPool)}의 ${dRate} (${ownerCats} 100% 대표님) — 리스료·카드값은 디자이너 몫에 들어가지 않습니다`,
     },
     {
-      label: `남은 금액 (내 ${oRate} + 다이마루 100%)`,
+      label: `남은 금액 (내 ${oRate} + ${ownerCats} 100%)`,
       value: calc.owner,
-      note: `데님·직기 ${oRate} + 다이마루 100% · 세후 이익 ${profitShort(calc.afterTax)} − 직원월급 ${profitShort(calc.designer)}`,
+      note: `${splitCats} ${oRate} + ${ownerCats} 100% · 세후 이익 ${profitShort(calc.afterTax)} − 직원월급 ${profitShort(calc.designer)}`,
       cls: 'is-key',
     },
   ];
@@ -952,7 +1175,7 @@ function profitRows(calc) {
   ) + layer(
     'owner',
     '대표님 단독 지출',
-    '남은 금액(내 65% + 다이마루)에서만 · 5단계',
+    `남은 금액(내 ${100 - settings.designerRate}% + ${profitCatNames(settings, false)})에서만 · 5단계`,
     ownRows,
     '공동 지출은 2단계, 리스료·카드값은 5단계에만 둡니다. 층을 섞으면 디자이너가 리스·카드값의 35%를 부당 부담합니다.',
   );
@@ -1196,6 +1419,16 @@ function openProfitSettings(onSaved) {
           <input type="text" inputmode="numeric" data-profit-set-money="leaseCash" value="${nf.format(s.leaseCash)}" /></label>
         <p class="pnl-field-note">세금계산서 합계금액 ${won(PROFIT_LEASE_INVOICE)} − 전기차 보조금 분할 ${won(PROFIT_LEASE_INVOICE - s.leaseCash)} = 실제 출금 ${won(s.leaseCash)}. 통장에서 나가는 현금 기준으로 뺍니다.</p>
 
+        <div class="sheet-section-title"><span>카테고리 · 디자이너 분배</span><span class="count">체크한 카테고리만 나눔</span></div>
+        <div class="pnl-cat-settings">
+          ${PROFIT_CATS.map((cat) => `<label class="pnl-cat-set">
+            <span class="pnl-cat-set-name">${esc(cat)}</span>
+            <span class="pnl-cat-set-sub">${s.catSplit[cat] ? '디자이너와 35:65' : '대표님 100%'}</span>
+            <input type="checkbox" data-profit-catsplit="${esc(cat)}" ${s.catSplit[cat] ? 'checked' : ''} />
+          </label>`).join('')}
+        </div>
+        <p class="pnl-field-note">체크한 카테고리의 마진만 디자이너와 나눕니다(기본: 데님·직기). 지금은 니트 생산권 전이라 니트는 다이마루로 묶여 있습니다. 나중에 니트를 나누고 싶으면 카테고리를 늘리고 여기서 체크하면 됩니다.</p>
+
         <div class="sheet-section-title"><span>원가</span></div>
         <div class="seg pnl-seg" data-profit-pathseg>${seg('path', 'a', '상품 원가', s.costPath)}${seg('path', 'b', '매입 전표 역산', s.costPath)}</div>
         <p class="pnl-field-note">상품 원가는 상품의 원가 × 판매 수량, 매입 전표 역산은 매입 전표 품목의 가중평균 단가를 씁니다.</p>
@@ -1211,6 +1444,8 @@ function openProfitSettings(onSaved) {
 /* ── 시트: 원가 상세 ───────────────────────────────────────── */
 function openProfitCost(calc) {
   const groups = calc.groups.slice();
+  PROFIT_COST_FIX.month = calc.month;
+  PROFIT_COST_FIX.auto = calc.autoMatched || [];
   const max = 80;
   const rows = groups.slice(0, max).map((g) => {
     const opts = [g.color, g.size].filter(nonEmpty).join(' · ');
@@ -1220,11 +1455,25 @@ function openProfitCost(calc) {
       <div class="pnl-detail-main">
         <span class="pnl-detail-code">${esc(g.code || '—')}</span>
         <span class="pnl-detail-name">${esc(g.name || '이름 없음')}</span>
+        <span class="pnl-cat-chip is-flat">${esc(g.cat || '')}</span>
       </div>
       <div class="pnl-detail-sub">${opts ? esc(opts) + ' · ' : ''}${n0(g.qty)}장 × ${unitText}</div>
       <div class="pnl-detail-amount">${costText}</div>
     </div>`;
   }).join('');
+  const autoRows = (calc.autoMatched || []).slice(0, 12).map((a) => `<div class="pnl-auto-row" data-auto-row="${esc(a.key)}">
+      <div class="pnl-detail-main">
+        <span class="pnl-detail-code">${esc(a.itemCode || '—')}</span>
+        <span class="pnl-detail-name">${esc(a.itemName || '이름 없음')}</span>
+        <span class="pnl-cat-chip is-auto">자동</span>
+      </div>
+      <div class="pnl-detail-sub">→ ${esc(a.name)} <i class="pnl-mini">${esc(a.reason)}</i> · ${n0(a.qty)}장 × ${won(a.unit)}</div>
+      <div class="pnl-auto-actions">
+        <button type="button" class="btn-ghost btn-inline" data-auto-save="${esc(a.key)}">연결로 저장</button>
+        <button type="button" class="btn-ghost btn-inline" data-auto-change="${esc(a.key)}">다른 상품</button>
+        <button type="button" class="btn-link" data-auto-off="${esc(a.key)}">해제</button>
+      </div>
+    </div>`).join('');
   const missRows = calc.misses.slice(0, 20).map((m) => {
     const opts = [m.color, m.size].filter(nonEmpty).join(' · ');
     return `<div class="pnl-detail-row is-miss">
@@ -1239,6 +1488,11 @@ function openProfitCost(calc) {
       <div class="pnl-detail">${missRows}</div>
       ${calc.misses.length > 20 ? `<p class="note">상위 20건만 표시했습니다.</p>` : ''}` : ''}
       ${calc.costTargets.length ? `<button type="button" class="pnl-fixbtn" data-profit-fix-cost>원가 미입력 ${n0(calc.costTargets.length)}건 · 입력하기${profitIcon.chevron}</button>` : ''}
+      ${calc.autoMatched && calc.autoMatched.length ? `<div class="sheet-section-title"><span>자동 매칭으로 원가가 잡힌 줄</span><span class="count">${n0(calc.autoMatched.length)}건</span></div>
+      <p class="pnl-field-note">품번·품명이 같고 색상·사이즈만 달라 전표에 연결되지 않았던 줄입니다. 이 상품 원가로 계산되었습니다 — 틀렸으면 「다른 상품」이나 「해제」를 누르세요.</p>
+      <div class="pnl-auto-list">${autoRows}</div>
+      ${calc.autoMatched.length > 12 ? `<p class="note">${n0(calc.autoMatched.length - 12)}건은 표시하지 않았습니다.</p>` : ''}
+      <button type="button" class="btn-primary pnl-save" data-auto-save-all>자동 매칭 ${n0(calc.autoMatched.length)}건 전표에 연결로 저장</button>` : ''}
       <div class="sheet-section-title"><span>품목별 원가</span><span class="count">${n0(groups.length)}종</span></div>
       <div class="pnl-detail">${rows || emptyHTML('판매 품목이 없습니다')}</div>
       ${groups.length > max ? `<p class="note">${n0(groups.length - max)}종은 표시하지 않았습니다.</p>` : ''}
@@ -1259,23 +1513,36 @@ const profitCostPrice = (t) => {
 
 function profitCostFixRowHtml(t) {
   const opts = [t.color, t.size].filter(nonEmpty).join(' · ');
+  const catChip = t.productId
+    ? `<button type="button" class="pnl-cat-chip" data-cost-cat="${esc(t.key)}">${esc(t.cat)} <i>▾</i></button>`
+    : `<span class="pnl-cat-chip is-miss">품목 미연결</span>`;
+  /* iOS Safari — type="number" 대신 text + inputmode=numeric (키패드·커서 문제 없이 숫자만 찍힘) */
   const input = t.productId
     ? `<label class="field"><span>원가 <i class="pnl-field-hint">1장 기준</i></span>
-         <input type="number" inputmode="numeric" min="1" step="1" placeholder="0" data-cost-input="${t.productId}" data-cost-qty="${t.qty}" /></label>`
-    : `<p class="pnl-field-note">전표 품목이 상품과 연결되어 있지 않아 원가를 저장할 곳이 없습니다. 전표 품목의 상품 연결을 먼저 맞춰 주세요.</p>`;
-  return `<div class="pnl-fix-row${t.productId ? '' : ' is-miss'}">
+         <input type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" enterkeyhint="done"
+                placeholder="0" data-cost-input="${t.productId}" data-cost-qty="${t.qty}" /></label>`
+    : `<div class="pnl-fix-link">
+         <p class="pnl-field-note">전표 품목이 상품과 연결되어 있지 않아 원가를 저장할 곳이 없습니다. 「상품 연결」을 누르고 같은 품번·이름의 상품을 고르면 이 줄에서 바로 원가를 넣을 수 있습니다.</p>
+         <button type="button" class="btn-ghost btn-inline" data-cost-link="${esc(t.key)}">상품 연결 · 원가 입력</button>
+       </div>`;
+  return `<div class="pnl-fix-row${t.productId ? '' : ' is-miss'}" data-fix-row="${esc(t.key)}">
     <div class="pnl-fix-head">
       <span class="pnl-detail-code">${esc(t.code || '—')}</span>
       <span class="pnl-detail-name">${esc(t.name || '이름 없음')}</span>
-      <span class="pnl-fix-line">${esc(t.line === 'daimaru' ? PROFIT_LINE.daimaru : PROFIT_LINE.woven)}</span>
+      ${catChip}
     </div>
     <div class="pnl-fix-sub">${opts ? esc(opts) + ' · ' : ''}${n0(t.qty)}장 × ${won(profitCostPrice(t))} = ${profitAmount(t.amount)}</div>
     ${input}
   </div>`;
 }
 
+/* 원가 미입력 시트 상태 — 카테고리·상품 연결을 눌렀을 때 어느 줄인지 알기 위해 */
+const PROFIT_COST_FIX = { month: null, targets: [], picked: null };
+
 function openProfitCostFix(calc, onSaved) {
   const targets = calc.costTargets || [];
+  PROFIT_COST_FIX.month = calc.month;
+  PROFIT_COST_FIX.targets = targets;
   const editable = targets.filter((t) => t.productId);
   const rows = targets.map(profitCostFixRowHtml).join('');
   const view = {
@@ -1283,14 +1550,155 @@ function openProfitCostFix(calc, onSaved) {
       <div class="pnl-fix-form">
         ${rows || emptyHTML('원가 미입력 상품이 없습니다')}
         ${editable.length ? `<div class="pnl-subtotal"><span>입력한 원가 (1장 × 판매수량)</span><b data-cost-preview>0원</b></div>
-        <p class="pnl-field-note" data-cost-preview-note>원가를 넣으면 그만큼 마진이 줄고, 다이마루·데님 분배까지 다시 계산됩니다.</p>
+        <p class="pnl-field-note" data-cost-preview-note>원가를 넣으면 그만큼 마진이 줄고, 카테고리 분배까지 다시 계산됩니다.</p>
         <button type="button" class="btn-primary pnl-save" data-profit-save-cost>저장</button>` : ''}
         <p class="note">저장하면 상품(products.cost)에 바로 기록되고, 보던 수익 화면이 즉시 다시 계산됩니다. 판매단가는 이 달 전표 기준입니다.</p>
+        <p class="note">줄의 카테고리(다이마루·데님·직기·기타)를 누르면 그 상품의 카테고리를 바꿀 수 있습니다. 데님·직기는 디자이너와 나누고, 나머지는 대표님 100%입니다.</p>
       </div>`,
     month: calc.month,
     onSaved,
   };
   presentSheet(view);
+}
+
+/* 원가를 저장·연결한 뒤 시트를 새 계산으로 다시 열기 */
+async function profitReopenCostFix(message) {
+  const month = PROFIT_STATE.month || PROFIT_COST_FIX.month;
+  forget('profitItems');
+  forget('products');
+  const ctx = await profitLoad(true);
+  const card = await profitCardAuto(month, true);
+  const calc = profitCalc(month, { ...ctx, settings: profitSettings(), shared: profitSharedOf(month), card });
+  closeSheet();
+  openProfitCostFix(calc);
+  if (message) toast(message);
+  if (state.tab === 'profit') renderProfit(true);
+}
+
+/* ── 시트: 상품별 카테고리 한 눈에 보기·바꾸기 ─────────────────── */
+function openProfitCatManage(calc) {
+  const settings = calc.settings;
+  const split = profitCatSplit(settings);
+  const groups = calc.groups || [];
+  const head = PROFIT_CATS.map((cat) => {
+    const c = calc.cats.find((x) => x.cat === cat) || { margin: 0, qty: 0 };
+    return `<div class="pnl-cat-sum"><span class="k">${esc(cat)}${split[cat] ? ' <i>나눔</i>' : ' <i>100%</i>'}</span><b>${profitAmount(c.margin)}</b><span class="pnl-cat-sum-sub">${n0(c.qty)}장</span></div>`;
+  }).join('');
+  const groupRows = groups.map((g) => {
+    const pid = String(g.key || '').startsWith('p') ? Number(String(g.key).slice(1)) : null;
+    const cat = g.cat || '기타';
+    const chipHtml = g.missed && !g.unit
+      ? `<span class="pnl-cat-chip is-miss">원가 미입력</span>`
+      : '';
+    return `<div class="pnl-cat-row">
+      <div class="pnl-cat-row-main"><span class="pnl-detail-code">${esc(g.code || '—')}</span><span class="pnl-detail-name">${esc(g.name || '이름 없음')}</span></div>
+      <div class="pnl-cat-row-sub">${n0(g.qty)}장 · 매출 ${profitShort(g.amount)} · 마진 ${profitShort(Number(g.amount) - Number(g.cost))}</div>
+      <div class="pnl-cat-row-foot">
+        ${pid ? `<button type="button" class="pnl-cat-chip" data-product-cat="${pid}">${esc(cat)} <i>▾</i></button>` : `<span class="pnl-cat-chip is-miss" title="상품 미연결">${esc(cat)} · 미연결</span>`}
+        ${chipHtml}
+      </div>
+    </div>`;
+  }).join('');
+  presentSheet({
+    html: () => `${sheetHead('카테고리 · 상품별', `${profitMonthLabel(calc.month)} 판매분 · 누르면 그 상품의 카테고리를 바꿉니다`, { actions: chip(`${n0(groups.length)}종`) })}
+      <div class="pnl-cat-sums">${head}</div>
+      <p class="pnl-field-note">카테고리는 상품(products.category)에 저장됩니다. 자동 판정(소재·품번)이 틀린 상품은 여기서 바로 바꾸세요.</p>
+      <div class="pnl-cat-rows">${groupRows || emptyHTML('판매 품목이 없습니다')}</div>
+      <p class="note">「미연결」은 전표 품목이 상품에 이어지지 않은 줄입니다. 원가 미입력 시트에서 상품을 연결하면 카테고리도 같이 붙습니다.</p>`,
+  });
+}
+
+/* ── 시트: 카테고리 고르기 (상품 단위 · products.category 에 저장) ── */
+const PROFIT_CAT_VIEW = { productId: null, name: '', from: 'fix' };
+
+function openProfitCatPick(opts) {
+  const o = opts || {};
+  PROFIT_CAT_VIEW.productId = o.productId;
+  PROFIT_CAT_VIEW.name = o.name || '';
+  PROFIT_CAT_VIEW.from = o.from || 'fix';
+  const current = o.current || '';
+  const split = profitCatSplit(profitSettings());
+  const rows = PROFIT_CATS.map((cat) => {
+    const on = current === cat;
+    return `<button type="button" class="pnl-cat-opt${on ? ' is-active' : ''}" data-profit-cat-pick="${esc(cat)}">
+      <span class="pnl-cat-opt-name">${esc(cat)}${on ? ' <i>✓</i>' : ''}</span>
+      <span class="pnl-cat-opt-sub">${split[cat] ? '디자이너와 나눔' : '대표님 100%'}</span>
+    </button>`;
+  }).join('');
+  presentSheet({
+    html: () => `${sheetHead('카테고리', `${esc(o.name || '상품')} · 수익 분배 기준`)}
+      <div class="pnl-cat-list">${rows}</div>
+      <p class="note">카테고리는 상품에 저장되어 다른 기기에서도 그대로 쓰입니다. 어떤 카테고리를 디자이너와 나눌지는 수익 설정에서 바꿉니다.</p>`,
+  });
+}
+
+/* ── 시트: 품목 미연결 줄에 상품 연결 ─────────────────────────── */
+function profitNormText(s) {
+  return String(s || '').toLowerCase().replace(/[\s()\[\]{}·,._\-\/]+/g, '');
+}
+
+function profitProductSuggest(target, products) {
+  const wantName = profitNormText((target && target.productName) || (target && target.name) || '');
+  const wantCode = profitNormText((target && target.productCode) || (target && target.code) || '');
+  const tokens = String((target && target.productName) || (target && target.name) || '')
+    .split(/[\s()\[\]{}·,._\/]+/).filter((x) => x.length >= 2).map(profitNormText);
+  return (products || []).map((p) => {
+    const pn = profitNormText(p.name);
+    const pc = profitNormText(p.code);
+    let score = 0;
+    if (wantCode && pc && pc === wantCode) score += 60;
+    if (wantName && pn && pn === wantName) score += 50;
+    else if (wantName && pn && (pn.includes(wantName) || wantName.includes(pn))) score += 30;
+    tokens.forEach((tk) => { if (tk && pn.includes(tk)) score += 5; });
+    if (target && target.color && String(p.color || '') === String(target.color)) score += 4;
+    if (target && target.size && String(p.size || '') === String(target.size)) score += 3;
+    return { p, score };
+  }).filter((x) => x.score > 0).sort((a, b) => b.score - a.score);
+}
+
+function profitProductPickRow(p, target) {
+  const opts = [p.color, p.size].filter(nonEmpty).join(' · ');
+  const cat = profitCatOf(p, p.code, p.name);
+  const saved = PROFIT_CATS.includes(String(p.category || '').trim());
+  return `<button type="button" class="pnl-pick-row" data-cost-link-pick="${p.id}">
+    <span class="pnl-pick-main">
+      <span class="pnl-detail-code">${esc(p.code || '—')}</span>
+      <span class="pnl-detail-name">${esc(p.name || '이름 없음')}</span>
+    </span>
+    <span class="pnl-pick-sub">${opts ? esc(opts) + ' · ' : ''}원가 ${p.cost ? won(p.cost) : '미입력'} · ${esc(cat)}${saved ? '' : ' (자동)'}</span>
+    <span class="pnl-pick-go">연결</span>
+  </button>`;
+}
+
+function profitProductPickListHtml(target, products, query) {
+  const q = String(query || '').trim();
+  if (q) {
+    const hit = (products || []).filter((p) => profitNormText(p.name).includes(profitNormText(q)) || profitNormText(p.code).includes(profitNormText(q)));
+    return hit.length
+      ? hit.slice(0, 30).map((p) => profitProductPickRow(p, target)).join('')
+      : '<p class="note">검색 결과가 없습니다. 상품·재고 탭에서 상품을 먼저 만들어 주세요.</p>';
+  }
+  const sug = profitProductSuggest(target, products).slice(0, 6);
+  if (!sug.length) return '<p class="note">이름이 같은 상품을 찾지 못했습니다. 아래에서 직접 검색해 고르세요.</p>';
+  return sug.map((x) => profitProductPickRow(x.p, target)).join('');
+}
+
+async function openProfitProductPick(target) {
+  PROFIT_COST_FIX.picked = target;
+  const ctx = await profitLoad(false);
+  const products = ctx.products || [];
+  const qty = Number(target && target.qty) || 0;
+  presentSheet({
+    html: () => `${sheetHead('상품 연결', `${esc((target && target.name) || '품목')} · ${n0(qty)}장`, { actions: chip('미연결') })}
+      <p class="pnl-field-note">연결하면 이 전표 품목들이 그 상품에 붙고, 이 줄에서 원가를 바로 넣을 수 있습니다. 수익 계산에도 그 상품 원가로 잡힙니다.</p>
+      <div class="sheet-section-title"><span>같은 품번·이름 후보</span><span class="count">눌러서 연결</span></div>
+      <div class="pnl-pick-list" data-cost-link-list>${profitProductPickListHtml(target, products, '')}</div>
+      <label class="field" style="margin-top:12px"><span>직접 검색 (상품명 · 품번)</span>
+        <input type="search" autocomplete="off" data-cost-link-search placeholder="예: 양기모, 2000" /></label>
+      <p class="note">연결해도 상품 원가가 비어 있으면 원가 미입력 목록에 그대로 남습니다.</p>`,
+    month: PROFIT_COST_FIX.month,
+  });
+  PROFIT_COST_FIX.pickProducts = products;
 }
 
 function profitCostFixPreview(body) {
@@ -1406,6 +1814,160 @@ async function profitHandleClick(e) {
     return true;
   }
 
+  /* 카테고리별 한 눈에 보기 */
+  if (e.target.closest('[data-profit-cats]')) {
+    const ctx = await profitLoad(false);
+    const card = await profitCardAuto(PROFIT_STATE.month, false);
+    openProfitCatManage(profitCalc(PROFIT_STATE.month, { ...ctx, settings: profitSettings(), shared: profitSharedOf(PROFIT_STATE.month), card }));
+    return true;
+  }
+
+  /* 원가 미입력 줄의 카테고리 바꾸기 */
+  const costCat = e.target.closest('[data-cost-cat]');
+  if (costCat) {
+    const target = (PROFIT_COST_FIX.targets || []).find((t) => String(t.key) === costCat.dataset.costCat);
+    if (target && target.productId) openProfitCatPick({ productId: target.productId, name: target.name, current: target.cat, from: 'fix' });
+    return true;
+  }
+
+  /* 카테고리 목록에서 상품 카테고리 바꾸기 */
+  const productCat = e.target.closest('[data-product-cat]');
+  if (productCat) {
+    const pid = Number(productCat.dataset.productCat);
+    const p = ((state.data.products && state.data.products.rows) || []).find((x) => Number(x.id) === pid);
+    openProfitCatPick({ productId: pid, name: (p && p.name) || '상품', current: (p && p.category) || '', from: 'manage' });
+    return true;
+  }
+
+  /* 카테고리 저장 */
+  const catPick = e.target.closest('[data-profit-cat-pick]');
+  if (catPick) {
+    const cat = catPick.dataset.profitCatPick;
+    const pid = PROFIT_CAT_VIEW.productId;
+    if (!pid) return true;
+    catPick.disabled = true;
+    try {
+      const { data: rows, error } = await sb.from('products').update({ category: cat }).eq('id', pid).select('id,category');
+      if (error) throw error;
+      if (!rows || !rows.length) throw new Error('저장된 행이 없습니다(권한 확인 필요)');
+      const cached = (state.data.products && state.data.products.rows) || [];
+      const p = cached.find((x) => String(x.id) === String(pid));
+      if (p) p.category = cat;
+      forget('products');
+      if (PROFIT_CAT_VIEW.from === 'fix') await profitReopenCostFix(`${cat}(으)로 저장했습니다`);
+      else {
+        closeSheet();
+        toast(`카테고리를 ${cat}(으)로 저장했습니다`);
+        if (state.tab === 'profit') renderProfit(true);
+        if (state.tab === 'products') renderProducts(true);
+      }
+    } catch (err) {
+      catPick.disabled = false;
+      toast(`카테고리를 저장하지 못했습니다 (${(err && err.message) || err})`, true);
+    }
+    return true;
+  }
+
+  /* 품목 미연결 줄 → 상품 연결 시트 */
+  const linkBtn = e.target.closest('[data-cost-link]');
+  if (linkBtn) {
+    const target = (PROFIT_COST_FIX.targets || []).find((t) => String(t.key) === linkBtn.dataset.costLink);
+    if (target) await openProfitProductPick(target);
+    return true;
+  }
+
+  /* 자동 매칭 줄 → 다른 상품 */
+  const autoChange = e.target.closest('[data-auto-change]');
+  if (autoChange) {
+    const row = (PROFIT_COST_FIX.auto || []).find((a) => String(a.key) === autoChange.dataset.autoChange);
+    if (row) await openProfitProductPick({ key: row.key, name: row.itemName || row.name, code: row.itemCode || '', qty: row.qty, itemIds: row.itemIds || [] });
+    return true;
+  }
+
+  /* 상품 연결 선택 */
+  const pickRow = e.target.closest('[data-cost-link-pick]');
+  if (pickRow) {
+    const pid = Number(pickRow.dataset.costLinkPick);
+    const target = PROFIT_COST_FIX.picked;
+    const ids = ((target && target.itemIds) || []).map(Number).filter((x) => Number.isFinite(x));
+    if (pickRow.dataset.busy === '1') return true;
+    pickRow.dataset.busy = '1';
+    try {
+      if (!ids.length) throw new Error('연결할 전표 품목을 찾지 못했습니다');
+      const { data: rows, error } = await sb.from('slip_items').update({ product_id: pid }).in('id', ids).select('id,product_id');
+      if (error) throw error;
+      if (!rows || rows.length !== ids.length) throw new Error(`전표 품목 ${ids.length}건 중 ${(rows || []).length}건만 저장됨`);
+      forget('profitItems');
+      await profitReopenCostFix(`상품 ${ids.length}건 연결 · 원가를 넣어 주세요`);
+    } catch (err) {
+      pickRow.dataset.busy = '';
+      toast(`상품 연결에 실패했습니다 (${(err && err.message) || err})`, true);
+    }
+    return true;
+  }
+
+  /* 자동 매칭 한 건 연결로 저장 */
+  const autoSave = e.target.closest('[data-auto-save]');
+  if (autoSave) {
+    const row = (PROFIT_COST_FIX.auto || []).find((a) => String(a.key) === autoSave.dataset.autoSave);
+    if (!row) return true;
+    autoSave.disabled = true;
+    try {
+      const ids = (row.itemIds || []).map(Number).filter((x) => Number.isFinite(x));
+      const { data: rows, error } = await sb.from('slip_items').update({ product_id: row.productId }).in('id', ids).select('id');
+      if (error) throw error;
+      if (!rows || rows.length !== ids.length) throw new Error(`전표 품목 ${ids.length}건 중 ${(rows || []).length}건만 저장됨`);
+      forget('profitItems');
+      await profitReopenCostFix(`전표 품목 ${ids.length}건을 상품에 연결로 저장했습니다`);
+    } catch (err) {
+      autoSave.disabled = false;
+      toast(`연결로 저장하지 못했습니다 (${(err && err.message) || err})`, true);
+    }
+    return true;
+  }
+
+  /* 자동 매칭 전부 연결로 저장 */
+  if (e.target.closest('[data-auto-save-all]')) {
+    const btn = e.target.closest('[data-auto-save-all]');
+    const rows = PROFIT_COST_FIX.auto || [];
+    if (!rows.length) return true;
+    btn.disabled = true;
+    btn.textContent = '저장 중…';
+    let done = 0;
+    const failed = [];
+    for (const row of rows) {
+      const ids = (row.itemIds || []).map(Number).filter((x) => Number.isFinite(x));
+      if (!ids.length) continue;
+      try {
+        const { data: saved, error } = await sb.from('slip_items').update({ product_id: row.productId }).in('id', ids).select('id');
+        if (error) throw error;
+        if (!saved || saved.length !== ids.length) throw new Error('일부만 저장됨');
+        done += saved.length;
+      } catch (err) {
+        failed.push((err && err.message) || String(err));
+      }
+    }
+    forget('profitItems');
+    if (failed.length) {
+      toast(`자동 매칭 ${n0(done)}건 저장 · ${n0(failed.length)}건 실패 (${failed[0]})`, true);
+      btn.disabled = false;
+      btn.textContent = `자동 매칭 ${n0(rows.length)}건 전표에 연결로 저장`;
+    } else {
+      await profitReopenCostFix(`자동 매칭 ${n0(done)}건을 전표에 연결로 저장했습니다`);
+    }
+    return true;
+  }
+
+  /* 자동 매칭 해제 (계산에서만 빠짐) */
+  const autoOff = e.target.closest('[data-auto-off]');
+  if (autoOff) {
+    const row = (PROFIT_COST_FIX.auto || []).find((a) => String(a.key) === autoOff.dataset.autoOff);
+    if (!row) return true;
+    profitIgnoreMatch(row.itemIds || []);
+    profitAfterSave('자동 매칭을 해제했습니다 — 원가 미입력으로 돌아갑니다');
+    return true;
+  }
+
   const saveCost = e.target.closest('[data-profit-save-cost]');
   if (saveCost) {
     const body = document.getElementById('sheet-body');
@@ -1500,6 +2062,9 @@ async function profitHandleClick(e) {
     if (vatBtn) patch.vatType = vatBtn.dataset.profitVattype === '간이' ? '간이' : '일반';
     const pathBtn2 = body.querySelector('[data-profit-pathseg] [data-profit-path].is-active');
     if (pathBtn2) patch.costPath = pathBtn2.dataset.profitPath === 'b' ? 'b' : 'a';
+    const catSplitPatch = {};
+    body.querySelectorAll('[data-profit-catsplit]').forEach((el) => { catSplitPatch[el.dataset.profitCatsplit] = el.checked; });
+    if (Object.keys(catSplitPatch).length) patch.catSplit = catSplitPatch;
     profitSaveSettings(patch);
     profitAfterSave('수익 설정을 저장했습니다');
     return true;
@@ -1509,6 +2074,11 @@ async function profitHandleClick(e) {
 }
 
 function profitHandleInput(e) {
+  if (e.target.closest('[data-cost-link-search]')) {
+    const list = document.getElementById('sheet-body').querySelector('[data-cost-link-list]');
+    if (list) list.innerHTML = profitProductPickListHtml(PROFIT_COST_FIX.picked, PROFIT_COST_FIX.pickProducts || [], e.target.value);
+    return;
+  }
   if (e.target.closest('[data-cost-input]')) {
     profitCostFixPreview(document.getElementById('sheet-body'));
     return;

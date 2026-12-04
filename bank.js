@@ -596,9 +596,10 @@ function bankRowCard(r, partners) {
 function bankProfitCardHtml(calc, kind) {
   const rate = profitPctText(100 - calc.settings.designerRate, 0);
   const neg = calc.net < 0 || calc.owner < 0;
+  const ownerCats = profitCatNames(calc.settings, false);
   return `<button type="button" class="card bank-owner bank-profit${neg ? ' is-neg' : ''}" data-bank-profit-open="${calc.month}">
     <span class="bank-owner-label">${kind === 'prev' ? '저번달 수익' : '이번달 수익'} <i class="bank-profit-month">${esc(profitMonthLabel(calc.month))}</i>${neg ? '<em class="bank-profit-tag">적자</em>' : ''}</span>
-    <span class="bank-profit-cap">남은 금액 · 내 ${rate} + 다이마루 100%</span>
+    <span class="bank-profit-cap">남은 금액 · 내 ${rate} + ${esc(ownerCats)} 100%</span>
     <span class="bank-owner-amt">${profitAmount(calc.owner)}</span>
     <span class="bank-owner-sub">매출 ${profitShort(calc.supply)} · 유동현금 <b class="${calc.net < 0 ? 'neg' : ''}">${profitAmount(calc.net)}</b></span>
     <span class="bank-profit-hint">눌러서 상세 보기 <i>›</i></span>
@@ -622,6 +623,8 @@ function bankProfitDrillHtml(calc, step) {
   const oRate = profitPctText(100 - calc.settings.designerRate, 0);
   const dRate = profitPctText(calc.settings.designerRate, calc.settings.designerRate % 1 ? 1 : 0);
   const tRate = profitPctText(calc.settings.taxRate, calc.settings.taxRate % 1 ? 1 : 0);
+  const ownerCats = profitCatNames(calc.settings, false);
+  const splitCats = profitCatNames(calc.settings, true);
   const sharedNote = calc.sharedItems.map((it) => `${esc(it.label)} ${won(it.supply)}`).join(' · ')
     + (calc.sharedVat ? ` · 매입세액 +${won(calc.sharedVat)}` : '');
   const cashOpen = step === 2;
@@ -646,13 +649,13 @@ function bankProfitDrillHtml(calc, step) {
     })}
     ${bankProfitLine('공동지출', calc.shared, { minus: true, compact: cp, sub: sharedNote, action: '<button type="button" class="bpd-link" data-bank-profit-shared>수정</button>' })}
     ${bankProfitLine('세금', calc.tax, { minus: true, compact: cp, sub: `전체 이익의 ${tRate}` })}
-    ${bankProfitLine('직원월급', calc.designer, { minus: true, compact: cp, sub: `데님·직기 세후 풀 ${won(calc.wovenPool)}의 ${dRate} (다이마루 100% 대표님)` })}
+    ${bankProfitLine('직원월급', calc.designer, { minus: true, compact: cp, sub: `${esc(splitCats)} 세후 풀 ${won(calc.wovenPool)}의 ${dRate} (${esc(ownerCats)} 100% 대표님)` })}
     <div class="bpd-vat">
       <div class="bpd-vat-line"><span>부가세 <i>참고</i></span><b>${won(calc.vat)}</b></div>
       <p>손익에서 빼지 않습니다 · 현금 유출 예상액</p>
     </div>
     <button type="button" class="bpd-remain${cashOpen ? ' is-open' : ''}${calc.owner < 0 ? ' is-neg' : ''}" data-bank-profit-step="${cashOpen ? 1 : 2}">
-      <span class="bpd-remain-label">남은 금액 <i>내 ${oRate} + 다이마루 100%</i></span>
+      <span class="bpd-remain-label">남은 금액 <i>내 ${oRate} + ${esc(ownerCats)} 100%</i></span>
       <strong>${profitAmount(calc.owner)}</strong>
       <span class="bpd-remain-hint">${cashOpen ? '접기 ▴' : '눌러서 유동현금 보기 ▾'}</span>
     </button>
