@@ -61,6 +61,10 @@
 
   function paint() {
     try {
+      /* 앱 화면 강제 (세션이 없는 미리보기라 로그인 화면이 덮어쓴다) */
+      document.getElementById('boot').hidden = true;
+      document.getElementById('login-view').hidden = true;
+      document.getElementById('app-view').hidden = false;
       if (screen === 'profit') {
         switchTab('profit');
       } else {
@@ -87,6 +91,7 @@
     }
   }
 
-  setTimeout(boot, 1200);
-  setTimeout(paint, 2600);
+  setTimeout(boot, 800);
+  setTimeout(paint, 1800);
+  setTimeout(paint, 3200);
 })();
