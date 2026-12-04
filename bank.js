@@ -587,8 +587,9 @@ function bankProfitCardHtml(calc, kind) {
   const neg = calc.net < 0 || calc.owner < 0;
   return `<button type="button" class="card bank-owner bank-profit${neg ? ' is-neg' : ''}" data-bank-profit-open="${calc.month}">
     <span class="bank-owner-label">${kind === 'prev' ? '저번달 수익' : '이번달 수익'} <i class="bank-profit-month">${esc(profitMonthLabel(calc.month))}</i>${neg ? '<em class="bank-profit-tag">적자</em>' : ''}</span>
+    <span class="bank-profit-cap">남은 금액 · 내 ${rate} 몫</span>
     <span class="bank-owner-amt">${profitAmount(calc.owner)}</span>
-    <span class="bank-owner-sub">내 ${rate} 몫 · 매출 ${profitShort(calc.supply)} · 유동현금 <b class="${calc.net < 0 ? 'neg' : ''}">${profitAmount(calc.net)}</b></span>
+    <span class="bank-owner-sub">매출 ${profitShort(calc.supply)} · 유동현금 <b class="${calc.net < 0 ? 'neg' : ''}">${profitAmount(calc.net)}</b></span>
     <span class="bank-profit-hint">눌러서 상세 보기 <i>›</i></span>
   </button>`;
 }
