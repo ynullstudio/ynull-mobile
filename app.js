@@ -30,7 +30,9 @@ const TAB_META = {
   holds: { title: '보류', sub: '불량 반품 보류함' },
 };
 
-const REASONS = ['원단 불량', '봉제 불량', '오염', '기타', '미송 보류'];
+/* 불량 사유 (데스크탑 HOLD_REASONS 와 같은 목록 · 체크로 여러 개, 저장은 '잡사, 워싱 불량' 처럼 쉼표로)
+   2026-12-17 추가: 잡사 · 원단 기스 · 봉제 불량(기름때) · 워싱 불량 · 사이즈 불량 */
+const REASONS = ['잡사', '원단 기스', '원단 불량', '봉제 불량(기름때)', '봉제 불량', '워싱 불량', '사이즈 불량', '오염', '기타', '미송 보류'];
 
 const HOLDS_SQL = `-- 와이포스 보류함: Supabase SQL Editor에 1회 붙여넣고 실행하세요.
 create table if not exists public.defect_holds (
@@ -204,6 +206,12 @@ function remainOf(it) {
 }
 
 /* 전표 '입력:' 이름 = 로그인한 사용자 */
+/* 대표 계정인지 (profit.js 의 PROFIT_GATE — DB 함수 ypos_bank_owner() 가 참인 로그인).
+   개인적인 화면(불량 사유·차감 내역서·와이널 발주서·공장별 공임·월 매출 목표판·수익)은 대표만 봅니다. */
+function isOwner() {
+  return typeof PROFIT_GATE !== 'undefined' && PROFIT_GATE.owner === true;
+}
+
 function currentUserName() {
   const u = state.session && state.session.user;
   if (!u) return '모바일';
@@ -1233,7 +1241,9 @@ async function openPartner(id) {
         <button type="button" class="btn-primary btn-inline" data-open-ledger="${p.id}">업체내역</button>
         <button type="button" class="btn-ghost btn-inline" data-pay-partner="${p.id}">+ ${isBuyer(p) ? '지급' : '입금'} 등록</button>
         ${isBuyer(p) ? '' : `<button type="button" class="btn-ghost btn-inline" data-pending-doc="${p.id}">미송내역 이미지</button>`}
+        ${!isBuyer(p) && isOwner() ? `<button type="button" class="btn-ghost btn-inline" data-deduct-doc="${p.id}">차감 내역서</button>` : ''}
       </div>
+      ${!isBuyer(p) && isOwner() ? deductModeHTML(p) : ''}
       <div class="summary-strip cols-2">
         <div><span class="k">현재 ${word}</span><span class="v" data-partner-balance>…</span></div>
         <div><span class="k">최근 전표</span><span class="v">${own.length ? esc(fmtDay(own[0].date)) : '—'}</span></div>
@@ -1302,9 +1312,10 @@ async function openProduct(id) {
         </div>
         <button type="button" class="btn-primary" style="padding:11px" data-save-product="${p.id}">저장</button>
       </div>
+      ${isOwner() ? `<div data-cost-parts="${p.id}"></div>` : ''}
       <div class="sheet-section-title"><span>최근 입출고</span><span class="count">${n0(moves.length)}건</span></div>
       <div class="list">${moves.slice(0, 10).map(moveCard).join('') || emptyHTML('입출고 기록이 없습니다')}</div>`,
-    after: () => {},
+    after: (body) => { if (isOwner()) costPartsMount(body, p); },
   });
 }
 
@@ -1373,6 +1384,7 @@ async function openOrder(id) {
       ${t.open > 0 ? `<div class="action-row" style="margin:4px 0 8px"><button type="button" class="btn-primary btn-inline" data-ship-order="${order.id}" data-partner="${order.partner_id}">출고 → 판매 전표 (미송 ${n0(t.open)}장)</button></div>` : ''}
       <div class="action-row" style="margin:4px 0 8px">
         <button type="button" class="btn-ghost btn-inline" data-order-doc="${order.id}">주문확인서 이미지</button>
+        ${isOwner() ? `<button type="button" class="btn-ghost btn-inline" data-po-doc="${order.id}">와이널 발주서</button>` : ''}
         <button type="button" class="btn-ghost btn-inline" data-pending-doc="${order.partner_id}">미송내역 이미지</button>
       </div>
       <div class="sheet-section-title"><span>품목 · 수량 수정</span><span class="count">${n0(items.length)}건</span></div>
@@ -1409,11 +1421,12 @@ function holdCard(hold, partners, products) {
   const price = num(hold.unit_price) || 0;
   const opts = [d.color, d.size].filter(nonEmpty).join(' · ');
   const partner = partnerLabel(partners, hold.partner_id);
-  return `<div class="hold-card" data-hold-card="${hold.id}" data-price="${price}">
+  return `<div class="hold-card" data-hold-card="${hold.id}" data-price="${price}" tabindex="0">
     <div class="hold-head">
+      <label class="hold-pick" title="여러 개 고르기 (Ctrl+Space)"><input type="checkbox" data-hold-pick="${hold.id}" aria-label="이 보류 고르기" /></label>
       <span class="partner">${esc(partner)}</span>
       <span class="spacer"></span>
-      ${chip(hold.reason || '기타', hold.reason === '미송 보류' ? 'chip-warn' : 'chip-danger')}
+      ${isOwner() ? chip(hold.reason || '기타', hold.reason === '미송 보류' ? 'chip-warn' : 'chip-danger') : ''}
     </div>
     <div class="hold-lines">
       <div class="line-main">
@@ -1427,6 +1440,7 @@ function holdCard(hold, partners, products) {
     </div>
     <div class="hold-meta">
       <span>${esc(fmtDay(hold.hold_date))}</span>
+      ${nonEmpty(hold.factory) ? `<span class="dot">·</span><span>공장 ${esc(hold.factory)}</span>` : ''}
       ${nonEmpty(hold.memo) ? `<span class="dot">·</span><span>${esc(hold.memo)}</span>` : ''}
       <span class="dot">·</span><span>#${hold.id}</span>
     </div>
@@ -1461,7 +1475,7 @@ function doneHoldCard(hold, partners, products) {
       <span class="item-sub">
         <span>${esc(partnerLabel(partners, hold.partner_id))}</span>
         <span class="dot">·</span><span>${n0(qty)}장 × ${won(price)}</span>
-        ${nonEmpty(hold.reason) ? `<span class="dot">·</span><span>${esc(hold.reason)}</span>` : ''}
+        ${isOwner() && nonEmpty(hold.reason) ? `<span class="dot">·</span><span>${esc(hold.reason)}</span>` : ''}
       </span>
     </span>
     <span class="item-meta">
@@ -1532,6 +1546,12 @@ async function renderHolds(force) {
     </div>
 
     <div class="section-head"><h2>보류 중</h2><span class="count">${n0(pending.length)}건</span></div>
+    ${pending.length ? `<div class="action-row hold-bulk" style="margin:0 0 8px;flex-wrap:wrap">
+      <button type="button" class="btn-danger btn-inline" data-holds-confirm-picked disabled>선택 불량 확정</button>
+      <button type="button" class="btn-ghost btn-inline" data-holds-release-picked disabled>선택 정상 복귀</button>
+      <button type="button" class="btn-ghost btn-inline" data-holds-pick-all>전체 고르기</button>
+      ${isOwner() ? '<button type="button" class="btn-ghost btn-inline" data-deduct-doc-pick>차감 내역서</button>' : ''}
+    </div>` : (isOwner() ? '<div class="action-row" style="margin:0 0 8px"><button type="button" class="btn-ghost btn-inline" data-deduct-doc-pick>차감 내역서</button></div>' : '')}
     <div class="list">${pending.length ? pending.map((h) => holdCard(h, partners, products)).join('') : emptyHTML('보류 중인 항목이 없습니다', '불량 반품은 먼저 여기에 담아 두고, 확인 후 확정하세요')}</div>
 
     ${done.length ? `<details class="more">
@@ -1543,12 +1563,38 @@ async function renderHolds(force) {
 }
 
 /* ── 보류 등록 폼 ──────────────────────────────────────────── */
+/* v20 (2026-12-17 대표님 요청)
+   · 불량 한 번에 고르기: 품목을 여러 개 담아 한 번에 등록 (줄마다 수량·단가·공장)
+   · 사유는 체크(여러 개) — 잡사 · 원단 기스 · 봉제 불량(기름때) · 워싱 불량 · 사이즈 불량 추가, 나머지는 메모 칸
+   · 공장 칸: 그 품번을 맡았던 공장만 목록에(원가 공임 기록 기준), 하나면 자동, 모르면 '미확인' */
+const HOLD_FACTORY_UNKNOWN = '미확인';
+const holdFactoryCache = new Map();
+
+async function holdFactoriesOf(code) {
+  const key = String(code || '');
+  if (!key) return [];
+  if (holdFactoryCache.has(key)) return holdFactoryCache.get(key);
+  let list = [];
+  try {
+    const { data: rows, error } = await sb.rpc('ypos_product_factories', { p_code: key });
+    if (!error) list = (rows || []).map((r) => (typeof r === 'string' ? r : Object.values(r || {})[0])).filter(nonEmpty);
+  } catch (e) { /* 함수가 아직 없으면 미확인만 */ }
+  holdFactoryCache.set(key, list);
+  return list;
+}
+
 async function openHoldForm(prefill) {
   const pre = prefill || {};
   await Promise.all([settle(data('partners')), settle(data('products'))]);
   const formId = `hold-form-${Date.now()}`;
+  const products = (state.data.products && state.data.products.rows) || [];
+  const lines = []; // { product, qty, price, factory, factories }
+  const preReasons = String(pre.reason || '').split(',').map((s) => s.trim()).filter(Boolean);
+
+  const lineLabel = (p) => `${p.code ? `${p.code} · ` : ''}${p.name || ''}${[p.color, p.size].filter(nonEmpty).length ? ` (${[p.color, p.size].filter(nonEmpty).join(' ')})` : ''}`;
+
   const view = {
-    html: () => `${sheetHead('보류 등록', '불량 반품을 일단 보류함에 담아 둡니다')}
+    html: () => `${sheetHead('보류 등록', '불량 반품을 일단 보류함에 담아 둡니다 · 여러 품목을 한 번에 담을 수 있어요')}
       <form class="form-card" id="${formId}" data-hold-form novalidate>
         <label class="field">
           <span>거래처</span>
@@ -1559,33 +1605,19 @@ async function openHoldForm(prefill) {
         </label>
 
         <div class="field">
-          <span>품목 (품번 · 품명 · 색상 · 사이즈)</span>
-          <div data-product-pick>
-            <div data-picked style="display:${pre.product_id ? 'flex' : 'none'}">
-              <div class="picked">
-                <span class="grow" data-picked-text></span>
-                <button type="button" class="x" data-clear-product aria-label="품목 다시 선택">✕</button>
-              </div>
-            </div>
-            <div data-product-search>
-              <input type="search" data-product-query placeholder="품번·품명·색상 검색" autocomplete="off" enterkeyhint="search" />
-              <div class="picker-list" data-product-results style="margin-top:8px"></div>
-            </div>
-          </div>
-          <input type="hidden" name="product_id" value="${pre.product_id || ''}" />
+          <span>품목 추가 (검색 후 누르면 담깁니다 · 여러 개 가능)</span>
+          <input type="search" data-product-query placeholder="품번·품명·색상 검색" autocomplete="off" enterkeyhint="search" />
+          <div class="picker-list" data-product-results style="margin-top:8px"></div>
         </div>
+        <div class="field"><span>담은 품목</span><div class="line-list" data-hold-lines></div></div>
 
-        <div class="form-grid">
-          <label class="field"><span>수량</span><input name="qty" type="number" inputmode="numeric" min="1" step="1" value="${pre.qty || 1}" required /></label>
-          <label class="field"><span>단가 (원)</span><input name="unit_price" type="number" inputmode="numeric" min="0" step="1" value="${pre.unit_price || ''}" placeholder="0" required /></label>
+        <div class="field">
+          <span>사유 (여러 개 체크 가능 · 그 밖의 사유는 메모에)</span>
+          <div class="filter-row hold-reasons">${REASONS.map((r) => {
+            const on = preReasons.length ? preReasons.includes(r) : false;
+            return `<label class="filter-chip${on ? ' is-active' : ''}"><input type="checkbox" name="reason" value="${esc(r)}"${on ? ' checked' : ''} hidden />${esc(r)}</label>`;
+          }).join('')}</div>
         </div>
-
-        <label class="field">
-          <span>사유</span>
-          <select name="reason">
-            ${REASONS.map((r) => `<option value="${esc(r)}"${(pre.reason || '원단 불량') === r ? ' selected' : ''}>${esc(r)}</option>`).join('')}
-          </select>
-        </label>
 
         <label class="field"><span>날짜</span><input name="hold_date" type="date" value="${pre.hold_date || todayISO()}" /></label>
         <label class="field"><span>메모</span><textarea name="memo" placeholder="예: 11/25 트렌디 납품분, 밑단 봉제 터짐">${esc(pre.memo || '')}</textarea></label>
@@ -1595,28 +1627,38 @@ async function openHoldForm(prefill) {
       </form>`,
     after: (body) => {
       const form = body.querySelector(`#${formId}`);
-      let picked = null;
-      const products = (state.data.products && state.data.products.rows) || [];
-      const pickedWrap = form.querySelector('[data-picked]');
-      const pickedText = form.querySelector('[data-picked-text]');
       const results = form.querySelector('[data-product-results]');
       const queryInput = form.querySelector('[data-product-query]');
-      const hidden = form.querySelector('input[name="product_id"]');
-      const priceInput = form.querySelector('input[name="unit_price"]');
+      const linesEl = form.querySelector('[data-hold-lines]');
 
-      const setPicked = (p) => {
-        picked = p;
-        hidden.value = p ? p.id : '';
-        if (p) {
-          pickedWrap.style.display = 'flex';
-          pickedText.textContent = `${p.code || ''} · ${p.name}${[p.color, p.size].filter(nonEmpty).length ? ` (${[p.color, p.size].filter(nonEmpty).join(' ')})` : ''}`;
-          form.querySelector('[data-product-search]').style.display = 'none';
-          if (p.price !== null && p.price !== undefined && !priceInput.value) priceInput.value = p.price;
-        } else {
-          pickedWrap.style.display = 'none';
-          pickedText.textContent = '';
-          form.querySelector('[data-product-search]').style.display = '';
-        }
+      const paintLines = () => {
+        linesEl.innerHTML = lines.length ? lines.map((l, i) => {
+          const facs = l.factories || [];
+          const opts = facs.concat(facs.includes(l.factory) || l.factory === HOLD_FACTORY_UNKNOWN || !l.factory ? [] : [l.factory]);
+          return `<div class="line" data-hold-line="${i}">
+            <div class="line-main"><span class="line-name">${esc(lineLabel(l.product))}</span>
+              <span style="flex:1"></span><button type="button" class="x" data-hold-line-remove="${i}" aria-label="빼기">✕</button></div>
+            <div class="form-grid" style="margin-top:6px">
+              <label class="field"><span>수량</span><input type="number" inputmode="numeric" min="1" step="1" value="${l.qty}" data-hold-line-qty="${i}" /></label>
+              <label class="field"><span>단가 (원)</span><input type="number" inputmode="numeric" min="0" step="1" value="${l.price}" data-hold-line-price="${i}" /></label>
+            </div>
+            <label class="field" style="margin-top:6px"><span>공장${facs.length === 1 ? ' (맡은 공장 1곳 · 자동)' : facs.length ? ` (맡은 공장 ${facs.length}곳)` : ' (공임 기록 없음)'}</span>
+              <select data-hold-line-factory="${i}">
+                ${opts.map((f) => `<option value="${esc(f)}"${l.factory === f ? ' selected' : ''}>${esc(f)}</option>`).join('')}
+                <option value="${HOLD_FACTORY_UNKNOWN}"${l.factory === HOLD_FACTORY_UNKNOWN || !l.factory ? ' selected' : ''}>${HOLD_FACTORY_UNKNOWN}</option>
+              </select></label>
+          </div>`;
+        }).join('') : '<p class="muted" style="font-size:12.5px;margin:4px 2px">위에서 품목을 검색해 눌러 담아 주세요.</p>';
+      };
+
+      const addLine = async (p, qty, price) => {
+        if (lines.some((l) => String(l.product.id) === String(p.id))) { toast('이미 담은 품목입니다'); return; }
+        const line = { product: p, qty: qty || 1, price: price !== undefined && price !== null ? price : (num(p.price) || 0), factory: HOLD_FACTORY_UNKNOWN, factories: [] };
+        lines.push(line);
+        paintLines();
+        line.factories = await holdFactoriesOf(p.code);
+        if (line.factories.length === 1) line.factory = line.factories[0];
+        paintLines();
       };
 
       const renderResults = () => {
@@ -1625,7 +1667,7 @@ async function openHoldForm(prefill) {
           .filter((p) => !q || [p.code, p.name, p.color, p.size].join(' ').toLowerCase().includes(q))
           .slice(0, 30);
         results.innerHTML = list.length
-          ? list.map((p) => `<button type="button" class="picker-item" data-pick-product="${p.id}">
+          ? list.map((p) => `<button type="button" class="picker-item${lines.some((l) => l.product.id === p.id) ? ' is-active' : ''}" data-pick-product="${p.id}">
               <span class="pi-title">${esc(p.name || '')}</span>
               <span class="pi-sub">${esc(String(p.code || ''))}${[p.color, p.size].filter(nonEmpty).length ? ` · ${esc([p.color, p.size].filter(nonEmpty).join(' · '))}` : ''} · 재고 ${n0(p.stock)}장</span>
             </button>`).join('')
@@ -1634,23 +1676,38 @@ async function openHoldForm(prefill) {
 
       if (pre.product_id) {
         const p = products.find((x) => String(x.id) === String(pre.product_id));
-        if (p) setPicked(p);
+        if (p) addLine(p, pre.qty || 1, pre.unit_price !== undefined && pre.unit_price !== '' ? num(pre.unit_price) : undefined);
       }
+      paintLines();
       renderResults();
 
       queryInput.addEventListener('input', renderResults);
+      form.addEventListener('change', (e) => {
+        if (e.target.matches('input[name="reason"]')) {
+          e.target.closest('.filter-chip').classList.toggle('is-active', e.target.checked);
+          return;
+        }
+        const f = e.target.closest('[data-hold-line-factory]');
+        if (f) { const l = lines[Number(f.dataset.holdLineFactory)]; if (l) l.factory = f.value; }
+      });
+      form.addEventListener('input', (e) => {
+        const q = e.target.closest('[data-hold-line-qty]');
+        if (q) { const l = lines[Number(q.dataset.holdLineQty)]; if (l) l.qty = Math.round(Number(q.value) || 0); return; }
+        const pr = e.target.closest('[data-hold-line-price]');
+        if (pr) { const l = lines[Number(pr.dataset.holdLinePrice)]; if (l) l.price = pr.value === '' ? null : Math.round(Number(pr.value)); }
+      });
       form.addEventListener('click', (e) => {
         const pick = e.target.closest('[data-pick-product]');
         if (pick) {
           const p = products.find((x) => String(x.id) === pick.dataset.pickProduct);
-          if (p) setPicked(p);
+          if (p) addLine(p).then(renderResults);
           return;
         }
-        if (e.target.closest('[data-clear-product]')) {
-          setPicked(null);
-          queryInput.value = '';
+        const rm = e.target.closest('[data-hold-line-remove]');
+        if (rm) {
+          lines.splice(Number(rm.dataset.holdLineRemove), 1);
+          paintLines();
           renderResults();
-          queryInput.focus();
         }
       });
 
@@ -1662,35 +1719,42 @@ async function openHoldForm(prefill) {
 
         const fd = new FormData(form);
         const partnerId = fd.get('partner_id');
-        const productId = fd.get('product_id');
-        const qty = num(fd.get('qty'));
-        const price = num(fd.get('unit_price'));
-        const reason = fd.get('reason') || '기타';
+        const reasons = fd.getAll('reason').map(String).filter(Boolean);
+        const reason = reasons.length ? reasons.join(', ') : '기타';
         const memo = String(fd.get('memo') || '').trim();
         const holdDate = fd.get('hold_date') || todayISO();
 
         if (!partnerId) return fail('거래처를 선택해 주세요.');
-        if (!productId) return fail('품목을 선택해 주세요.');
-        if (!qty || qty <= 0) return fail('수량을 1장 이상 입력해 주세요.');
-        if (price === null || price < 0) return fail('단가를 입력해 주세요.');
+        if (!lines.length) return fail('품목을 하나 이상 담아 주세요.');
+        if (lines.some((l) => !l.qty || l.qty <= 0)) return fail('수량을 1장 이상 입력해 주세요.');
+        if (lines.some((l) => l.price === null || l.price === undefined || !Number.isFinite(l.price) || l.price < 0)) return fail('단가를 입력해 주세요.');
 
         const btn = form.querySelector('button[type="submit"]');
         btn.disabled = true;
         btn.textContent = '등록 중…';
 
-        const row = {
-          partner_id: Number(partnerId),
-          product_id: Number(productId),
-          qty: Math.round(qty),
-          unit_price: Math.round(price),
-          reason,
-          memo,
-          status: 'pending',
-          hold_date: holdDate,
-        };
-        if (pre.order_item_id) row.order_item_id = pre.order_item_id;
+        const rows = lines.map((l) => {
+          const row = {
+            partner_id: Number(partnerId),
+            product_id: Number(l.product.id),
+            qty: Math.round(l.qty),
+            unit_price: Math.round(l.price),
+            reason,
+            memo,
+            status: 'pending',
+            hold_date: holdDate,
+            factory: l.factory || HOLD_FACTORY_UNKNOWN,
+          };
+          if (pre.order_item_id && String(l.product.id) === String(pre.product_id)) row.order_item_id = pre.order_item_id;
+          return row;
+        });
 
-        const { error } = await sb.from('defect_holds').insert(row);
+        let { error } = await sb.from('defect_holds').insert(rows);
+        if (error && String(error.code) === 'PGRST204' && /factory/.test(error.message || '')) {
+          // v20 SQL 실행 전: 공장 칸 없이 저장하고 메모에 공장을 남긴다
+          const plain = rows.map(({ factory, ...r }) => ({ ...r, memo: [r.memo, factory && factory !== HOLD_FACTORY_UNKNOWN ? `공장: ${factory}` : ''].filter(Boolean).join(' · ') }));
+          ({ error } = await sb.from('defect_holds').insert(plain));
+        }
         btn.disabled = false;
         btn.textContent = '보류로 등록';
 
@@ -1706,7 +1770,7 @@ async function openHoldForm(prefill) {
 
         forget('holds');
         closeSheet();
-        toast('보류로 등록했습니다');
+        toast(rows.length > 1 ? `${rows.length}개 품목을 보류로 등록했습니다` : '보류로 등록했습니다');
         if (state.tab === 'holds') renderHolds(true);
         else if (state.tab === 'home') renderHome(true);
         const o = (state.data.orders && state.data.orders.rows || []).find((x) => x.id === pre.order_id);
@@ -2160,6 +2224,7 @@ async function openNewSlip(opts) {
           <label class="field"><span>할인</span><input type="number" inputmode="numeric" name="discount" placeholder="0" /></label>
         </div>
         <p class="note" style="text-align:left;padding:2px">등록하면 상품 재고가 판매 수량만큼 줄고(반품은 늘고), 주문에서 불러온 줄은 그 주문의 출고 수량이 올라 미송이 줄어듭니다.</p>
+        <div data-hold-merge hidden></div>
         <p class="form-error" data-form-error hidden></p>
         <button class="btn-primary" type="submit">${shipMode ? '출고 등록' : '전표 등록'}</button>
       </form>`,
@@ -2238,10 +2303,24 @@ async function openNewSlip(opts) {
           return formErrorShow(form, '주문에서 불러온 줄은 판매(출고)로만 등록할 수 있어요. 반품은 상품을 검색해 담아 주세요.');
         }
         const over = lines.filter((l) => l.order_item_id && (Number(l.qty) || 0) > (Number(l.remain) || 0));
-        if (over.length && !window.confirm(`미송보다 많이 보내는 줄이 ${over.length}줄 있습니다. 그대로 등록할까요?`)) return;
+        if (!form.dataset.overOk && over.length && !window.confirm(`미송보다 많이 보내는 줄이 ${over.length}줄 있습니다. 그대로 등록할까요?`)) return;
+        form.dataset.overOk = '1';
+
+        /* 출고 장끼 합치기 묻기 (2026-12-17): 그 거래처에 불량 보류가 있으면 「합칠까요?」 — 일부만 / 전부 / 다음에 (extras.js) */
+        if (kind === '판매' && lines.length && form.dataset.holdMergePartner !== String(partnerId)) {
+          const asked = await holdMergeAsk(form, partnerMap.get(Number(partnerId)) || partnerMap.get(partnerId), () => form.requestSubmit());
+          if (asked) return; // 고른 뒤 다시 제출됩니다
+        }
+        const mergeHolds = form.dataset.holdMergePartner === String(partnerId) ? (form._mergeHolds || []) : [];
 
         const sign = kind === '반품' ? -1 : 1;
         const t = ed.totals();
+        const mergeLines = mergeHolds.map(holdMergeLine);
+        if (mergeLines.length) {
+          const supply = lines.reduce((a, l) => a + sign * (Number(l.qty) || 0) * (Number(l.price) || 0), 0)
+            + mergeLines.reduce((a, l) => a + l.qty * l.price, 0);
+          t.vat = partnerVatOn(partnerMap.get(Number(partnerId)) || partnerMap.get(partnerId)) ? calcVat(supply) : 0;
+        }
         const btn = form.querySelector('button[type="submit"]');
         const label = btn.textContent;
         btn.disabled = true;
@@ -2257,10 +2336,11 @@ async function openNewSlip(opts) {
             saved = await saveSaleSlip({
               date,
               partnerId,
-              memo,
+              memo: mergeLines.length ? [memo, `불량 차감 ${mergeLines.length}건`].filter(Boolean).join(' · ') : memo,
               vat: t.vat,
-              items: lines.map((l) => ({ ...l, qty: sign * (Number(l.qty) || 0) })),
+              items: lines.map((l) => ({ ...l, qty: sign * (Number(l.qty) || 0) })).concat(mergeLines),
             });
+            if (mergeHolds.length) await holdMergeDone(mergeHolds, saved.id);
             if (payment || discount) {
               // 데스크탑 save_slip 은 같은 전표에 입금·할인을 함께 적는다
               const { error: payErr } = await sb.from('slips').update({ payment, discount }).eq('id', saved.id);
@@ -2862,7 +2942,7 @@ async function openImageSheet(makeDoc, opts) {
     toast('이미지 만드는 중…');
     d = await makeDoc();
     if (!d) { toast('내용을 찾지 못했습니다', true); return; }
-    blob = await renderReceiptImage(d);
+    blob = await (o.render || renderReceiptImage)(d);
   } catch (err) {
     toast(`이미지를 만들지 못했습니다: ${err.message || err}`, true);
     return;
@@ -3598,6 +3678,14 @@ function handleSharedAction(e) {
   if ((el = act('[data-pay-partner]'))) { openPaymentForm(el.dataset.payPartner); return true; }
   if ((el = act('[data-order-doc]'))) { openOrderConfirmation(el.dataset.orderDoc); return true; }
   if ((el = act('[data-pending-doc]'))) { openPendingList(el.dataset.pendingDoc); return true; }
+  if ((el = act('[data-po-doc]'))) { openPurchaseOrderDoc(el.dataset.poDoc); return true; } // extras.js
+  if ((el = act('[data-deduct-doc]'))) { openDeductDoc(el.dataset.deductDoc); return true; } // extras.js
+  if ((el = act('[data-deduct-doc-pick]'))) { pickDeductPartner(); return true; } // extras.js
+  if ((el = act('[data-deduct-mode]'))) { saveDeductMode(el.dataset.partner, el.dataset.deductMode); return true; } // extras.js
+  if ((el = act('[data-holds-confirm-picked]'))) { confirmPickedHolds(); return true; } // extras.js
+  if ((el = act('[data-holds-release-picked]'))) { releasePickedHolds(); return true; } // extras.js
+  if ((el = act('[data-holds-pick-all]'))) { pickAllHolds(); return true; } // extras.js
+  if ((el = act('[data-goal-open]'))) { openGoalBoard(); return true; } // extras.js
   if ((el = act('[data-push-slip]'))) { openSlip(el.dataset.pushSlip); return true; }
   if ((el = act('[data-new-slip-for]'))) { openNewSlip({ partnerId: el.dataset.newSlipFor }); return true; }
   if ((el = act('[data-bank-paste]'))) { openBankPaste(); return true; } // bank.js
